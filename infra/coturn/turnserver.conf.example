@@ -1,0 +1,10 @@
+# Example coturn config for local development. Replace every value before any real use.
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+use-auth-secret
+static-auth-secret=change-me
+realm=t-assistance.local
+no-cli
+no-multicast-peers
+# Production: add cert/pkey, external-ip, and listen for TURN over TLS on 443.

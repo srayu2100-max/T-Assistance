@@ -1,0 +1,13 @@
+[package]
+name = "tassist-agent-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared agent core: session state, signaling client and channel definitions"
+publish = false
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+# TODO: pick the WebRTC stack (libwebrtc bindings or webrtc-rs), an async
+# runtime and serde once the protocol bindings are generated.

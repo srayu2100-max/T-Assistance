@@ -1,0 +1,24 @@
+{
+  "name": "t-assistance",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Internal remote support app: session service, technician console, web endpoint and device agents",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "dev:service": "npm run dev --workspace @t-assistance/session-service",
+    "dev:console": "npm run dev --workspace @t-assistance/console",
+    "dev:web-endpoint": "npm run dev --workspace @t-assistance/web-endpoint"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

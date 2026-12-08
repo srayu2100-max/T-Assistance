@@ -1,0 +1,27 @@
+# Local development dependencies. The scaffold does not use them yet;
+# they are here so the data and relay layers can be wired up next.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tassist
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: tassist
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  coturn:
+    image: coturn/coturn:4.6
+    network_mode: host
+    volumes:
+      - ./infra/coturn/turnserver.conf.example:/etc/coturn/turnserver.conf:ro
+
+volumes:
+  pgdata:
