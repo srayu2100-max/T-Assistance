@@ -17,8 +17,14 @@ export class FileError extends Error {
 
 const RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 // C0, DEL, C1 controls; bidi controls; zero-width space / BOM / word joiner.
-// eslint-disable-next-line no-control-regex
-const BAD_CHARS = /[\x00-\x1f\x7f-\x9f؜​‎‏‪-‮⁠⁦-⁩﻿]/;
+
+function hasBadChar(name: string): boolean {
+  for (const ch of name) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x61c || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || cp === 0x2060 || (cp >= 0x2066 && cp <= 0x2069) || cp === 0xfeff) return true;
+  }
+  return false;
+}
 
 export type NameCheck = { ok: true; name: string } | { ok: false; reason: string };
 
@@ -27,7 +33,7 @@ export function validateFileName(input: string): NameCheck {
   const name = input.normalize("NFC");
   if (name === "" || name === "." || name === "..") return { ok: false, reason: "empty or dot name" };
   if (/[/\\:]/.test(name)) return { ok: false, reason: "path separators and colons are not allowed" };
-  if (BAD_CHARS.test(name)) return { ok: false, reason: "control or direction characters are not allowed" };
+  if (hasBadChar(name)) return { ok: false, reason: "control or direction characters are not allowed" };
   if (name.startsWith(" ") || name.endsWith(" ") || name.endsWith(".")) return { ok: false, reason: "leading or trailing space, or trailing dot" };
   const stem = name.split(".")[0] ?? name;
   if (RESERVED.test(stem.trimEnd())) return { ok: false, reason: "reserved Windows device name" };

@@ -34,6 +34,8 @@ export interface AgentClientOptions {
   sendSignal(msg: OutgoingSignal): void;
   /** Generates ids; defaults to crypto.randomUUID. */
   newId?: () => string;
+  /** Web endpoints: also negotiate a receive-only video track for the shared screen. */
+  receiveVideo?: boolean;
 }
 
 export class AgentError extends Error {
@@ -125,6 +127,7 @@ export class AgentClient {
   private closeHandlers: Array<() => void> = [];
   private errorHandlers: Array<(e: AgentError, ctx: { id?: string; transferId?: string }) => void> = [];
   private sasHandlers: Array<(sas: string) => void> = [];
+  private trackHandlers: Array<(stream: MediaStream) => void> = [];
 
   constructor(private readonly opts: AgentClientOptions) {
     this.newId = opts.newId ?? randomId;
@@ -143,6 +146,10 @@ export class AgentClient {
   /** Errors that no pending request claimed (for example a denied chat message). */
   onError(cb: (e: AgentError, ctx: { id?: string; transferId?: string }) => void): void {
     this.errorHandlers.push(cb);
+  }
+  /** The remote screen (web endpoints, after the employee approved sharing). */
+  onTrack(cb: (stream: MediaStream) => void): void {
+    this.trackHandlers.push(cb);
   }
   onSas(cb: (sas: string) => void): void {
     this.sasHandlers.push(cb);
@@ -179,6 +186,13 @@ export class AgentClient {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") this.fail("session_ended", "Peer connection closed");
     };
+    if (this.opts.receiveVideo) {
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.ontrack = (e) => {
+        const stream = e.streams[0] ?? new MediaStream([e.track]);
+        for (const cb of this.trackHandlers) cb(stream);
+      };
+    }
     const ctl = pc.createDataChannel("ctl", { ordered: true });
     this.ctl = ctl;
     ctl.onmessage = (e) => this.onCtlMessage(e.data);
