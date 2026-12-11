@@ -1,5 +1,6 @@
-import { ConfigError, loadConfig } from "./config.js";
 import { createApp } from "./app.js";
+import { ConfigError, loadConfig } from "./config.js";
+import { recordAudit } from "./ctx.js";
 
 let config;
 try {
@@ -10,7 +11,13 @@ try {
   process.exit(1);
 }
 
-const { server } = createApp({ config });
-server.listen(config.port, () => {
-  console.log(`session-service listening on :${config.port}`);
+const handle = createApp({ config });
+await recordAudit(handle.ctx, {
+  type: "server_started",
+  actor: { kind: "system" },
+  outcome: "success",
+  detail: { authMode: config.authMode, version: config.version, ...(config.authMode === "dev" ? { devLoginEnabled: true } : {}) },
+});
+handle.server.listen(config.port, () => {
+  console.log(`session-service listening on :${config.port} (auth: ${config.authMode})`);
 });
