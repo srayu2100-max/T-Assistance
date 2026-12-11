@@ -105,7 +105,7 @@ export const SessionSchema = so({
   id: id(),
   status: z.enum(["waiting_for_endpoint", "waiting_for_consent", "connected", "ended", "declined", "expired"]),
   ownerParticipantId: id(),
-  participants: z.array(ParticipantSchema).max(16),
+  participants: z.array(ParticipantSchema).max(LIMITS.maxParticipantEntries),
   endpoint: EndpointInfoSchema.optional(),
   requested: CapabilityListSchema,
   createdAt: iso(),

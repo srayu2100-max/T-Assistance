@@ -48,6 +48,10 @@ export interface ManagerOptions {
   endpointGraceMs?: number;
   /** Retention of ended sessions in memory. */
   endedRetentionMs?: number;
+  /** At most this many ended sessions stay in memory; the oldest are evicted first (default 5000). */
+  maxRetainedEnded?: number;
+  /** Sessions one technician may create per minute (default 10). */
+  sessionCreatesPerMinute?: number;
 }
 
 const LIVE = new Set(["waiting_for_endpoint", "waiting_for_consent", "connected"]);
@@ -90,6 +94,10 @@ const uniq = (caps: readonly Capability[]): Capability[] => ALL_CAPABILITIES.fil
 export class SessionManager {
   private readonly listeners = new Set<(e: ManagerEvent) => void>();
   private readonly opLimiter = new FixedWindowLimiter(LIMITS.opAuthorizePerWindow, LIMITS.opAuthorizeWindowSeconds * 1000);
+  private readonly createLimiter: FixedWindowLimiter;
+  private readonly maxRetainedEnded: number;
+  /** Ids of ended sessions, oldest first, for the retention cap. */
+  private endedOrder: string[] = [];
   private readonly sasMismatches = new WeakMap<SessionRecord, Map<string, number>>();
   private readonly sysinfoLimiter = new FixedWindowLimiter(1, LIMITS.sysinfoMinIntervalSeconds * 1000);
   readonly endpointGraceMs: number;
@@ -105,6 +113,8 @@ export class SessionManager {
     this.maxLive = opts.maxLiveSessions ?? LIMITS.maxLiveSessions;
     this.endpointGraceMs = opts.endpointGraceMs ?? LIMITS.endpointReconnectGraceSeconds * 1000;
     this.retentionMs = opts.endedRetentionMs ?? 24 * 3600_000;
+    this.maxRetainedEnded = opts.maxRetainedEnded ?? LIMITS.maxRetainedEndedSessions;
+    this.createLimiter = new FixedWindowLimiter(opts.sessionCreatesPerMinute ?? LIMITS.sessionCreatesPerMinute, 60_000, () => this.now());
     // The limiters read the injected clock lazily through Date-independent windows only when
     // tests replace ctx.now; they use the real clock otherwise (fixed windows are short).
   }
@@ -211,6 +221,7 @@ export class SessionManager {
     if (want.length === 0 || want.some((c) => !ceiling.includes(c))) {
       throw new HttpError(403, "forbidden", "Requested capabilities exceed your role");
     }
+    if (!this.createLimiter.take(user.id)) throw new HttpError(429, "rate_limited", "You are creating sessions too quickly", 30);
     let live = 0;
     let mine = 0;
     for (const r of this.store.all()) {
@@ -419,6 +430,16 @@ export class SessionManager {
     const rec = this.rec(id);
     if (rec && this.isLive(rec) && rec.endpointDownSince === undefined) rec.endpointDownSince = this.now();
   }
+  /** Remember an ended session, and evict the oldest ones beyond the cap (their audit records stay in the log). */
+  private retainEnded(id: string): void {
+    this.endedOrder.push(id);
+    while (this.endedOrder.length > this.maxRetainedEnded) {
+      const old = this.endedOrder.shift()!;
+      const r = this.store.get(old);
+      if (r && !this.isLive(r)) this.store.delete(old);
+    }
+  }
+
   /** Called by the hub's grace timer and by sweep. */
   async endIfEndpointGone(id: string): Promise<boolean> {
     const rec = this.rec(id);
@@ -627,6 +648,7 @@ export class SessionManager {
     s.endedAt = this.iso(nowMs);
     s.endReason = reason;
     rec.endedAtMs = nowMs;
+    this.retainEnded(s.id);
     if (rec.codeHash) {
       this.store.dropCode(rec.codeHash);
       rec.codeHash = undefined;
@@ -732,6 +754,7 @@ export class SessionManager {
     const members = rec.session.participants.filter((p) => PARTICIPANT_LIVE.has(p.state)).length;
     if (pending >= LIMITS.maxPendingInvitations) throw new HttpError(409, "conflict", "Too many pending invitations");
     if (members + pending >= LIMITS.maxParticipants) throw new HttpError(409, "conflict", "The session is full");
+    this.requireParticipantRoom(rec, pending);
     if (target.kind === "user") {
       if (target.userId === user.id) throw new HttpError(409, "conflict", "You are already in this session");
       const t = this.ctx.directory.get(target.userId);
@@ -816,6 +839,17 @@ export class SessionManager {
     return undefined;
   }
 
+  /**
+   * People who left, were removed or were rejected stay in the snapshot, and SessionSchema allows 16 entries
+   * in all: past that, every snapshot would fail to parse at the agent and the console. Refuse earlier with a
+   * clear message instead (the employee's computer would otherwise stop receiving updates).
+   */
+  private requireParticipantRoom(rec: SessionRecord, pendingInvitations: number): void {
+    if (rec.session.participants.length + pendingInvitations >= LIMITS.maxParticipantEntries) {
+      throw new HttpError(409, "conflict", `This session has reached its limit of ${LIMITS.maxParticipantEntries} participants over its lifetime (including people who left). Start a new session.`);
+    }
+  }
+
   async acceptInvitation(user: Technician, invId: string): Promise<{ session: Session; participantId: string }> {
     const hit = this.findInvitation(invId);
     if (!hit || hit.ir.inv.status !== "pending" || !this.targetsUser(hit.ir.inv, user) || hit.ir.declinedBy.has(user.id)) {
@@ -834,6 +868,7 @@ export class SessionManager {
     }
     const members = rec.session.participants.filter((p) => PARTICIPANT_LIVE.has(p.state)).length;
     if (members >= LIMITS.maxParticipants) throw new HttpError(409, "conflict", "The session is full");
+    this.requireParticipantRoom(rec, 0);
 
     const owner = rec.session.participants.find((p) => p.id === rec.session.ownerParticipantId)!;
     const p: Participant = {
@@ -1046,6 +1081,8 @@ export class SessionManager {
         this.store.delete(s.id);
       }
     }
+    this.endedOrder = this.endedOrder.filter((id) => this.store.get(id) !== undefined);
+    this.createLimiter.sweep();
   }
 
   /** Graceful shutdown: end every live session. */
