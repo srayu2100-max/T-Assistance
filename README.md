@@ -41,19 +41,22 @@ npm run dev:console      # http://localhost:5173
    refuses):
 
    ```sh
-   TASSIST_SERVER_URL=http://localhost:8080 npm run dev:agent
+   TASSIST_DEV=1 TASSIST_SERVER_URL=http://localhost:8080 npm run dev:agent
    ```
 
    Enter the code. The agent shows who is asking (name, email, department and teams come from the
    sign-in, never from what the technician typed) and asks, capability by capability, what to allow.
 4. In the console, **Open session**. Read the 6-digit **security code** shown there to the "employee"
-   (yourself), and confirm in the agent that it is the same. Shell, files and system information stay
-   locked until you do. Then use the Shell, System information, Files and Chat tabs.
+   (yourself), and **type** it into the agent when it asks (the agent never shows its own code). Shell,
+   files and system information stay locked until you do. Two wrong codes remove that technician. Then use the Shell, System information, Files and Chat tabs.
 5. In the agent type `revoke shell` to take shell access away (running commands are killed at once),
    `say hello` to chat, `status` to see the banner, or `end` (also Ctrl+C) to stop.
 
-In development mode only, the agent honours `TASSIST_SERVER_URL` and accepts `http://` to
-`localhost`, `127.0.0.1` or `::1`. In production it needs `agent.config.json` and `https://`.
+The agent is strict by default. Only when `TASSIST_DEV=1` is set (it is ignored if `NODE_ENV=production`)
+does it honour `TASSIST_SERVER_URL`, `--config <file>` and `requireSas: false`, and in that mode it
+talks only to `localhost`, `127.0.0.1` or `::1` and prints a "development mode" warning. Without
+`TASSIST_DEV=1` it needs `agent.config.json` next to it and an `https://` server, whatever the
+employee's environment says. IT never sets or documents `TASSIST_DEV` for employees.
 
 ### The browser endpoint
 
@@ -76,7 +79,7 @@ cd agents/core && cargo test
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `NODE_ENV` | `development` | `production` turns on every guard below |
+| `NODE_ENV` | `development` | `production` turns on every service guard below (the agent does not read it; see Agent) |
 | `PORT` | `8080` | |
 | `PUBLIC_URL` | `http://localhost:8080` | https required in production |
 | `ALLOWED_ORIGINS` | console and web endpoint dev origins | Comma list; required and https-only in production. Checked on every state-changing request and every WebSocket upgrade |
@@ -113,9 +116,9 @@ be writable by the user.
 { "serverUrl": "https://support.example.internal", "requireSas": true, "maxFileBytes": 104857600, "downloadDir": null }
 ```
 
-`requireSas` cannot be turned off in production; `maxFileBytes` is at most 1 GiB; `downloadDir` must be
-inside the user's home (default `~/Downloads/T-Assistance`). Unknown keys are an error. In production
-`TASSIST_SERVER_URL` is not honoured and its presence stops the agent. Received files are saved only
+`requireSas` cannot be turned off (outside `TASSIST_DEV=1`); `maxFileBytes` is at most 1 GiB; `downloadDir` must be
+inside the user's home (default `~/Downloads/T-Assistance`). Unknown keys are an error. Unless
+`TASSIST_DEV=1`, `TASSIST_SERVER_URL` and `--config` are refused and stop the agent. Received files are saved only
 in that folder, never overwrite an existing file (`name (1).ext`), and are never opened or run. The
 agent writes its own log (`~/.local/state/t-assistance`, `~/Library/Logs/T-Assistance`,
 `%LOCALAPPDATA%\T-Assistance\logs`).
@@ -138,13 +141,27 @@ npm run audit:verify -- ./data/audit.jsonl     # prints OK, or the first record 
 
 Auditors can also search and verify from the console (reading is itself audited).
 
+If the service stops in the middle of a write, the last line can be cut off and the service refuses to
+start until the file is repaired: remove the incomplete last line (it has no closing brace), then run
+`npm run audit:verify` before starting again. A hash chain cannot show that records were deleted from the
+very end of the file; keep the stdout copy or a periodic checkpoint of the last hash somewhere else.
+
 ## How the safety rules are kept
 
 - Nothing is captured, run or sent before the employee approves, per technician and per capability, on their own device.
 - Two gates: the server's role ceiling and the employee's local consent in the agent. The agent
   executes only if both allow it and the server has recorded the operation in the audit log first.
-- Both sides show a 6-digit security code derived from the two DTLS fingerprints; the employee must
-  confirm it before shell, files or system information work, which defeats a server that swaps keys.
+- The employee's computer commits to its DTLS certificate (a hash) before the technician's browser
+  creates its offer, and the browser rejects an answer that does not match. Both sides derive a 6-digit
+  security code from the two fingerprints; the technician reads it out and the employee types it. Shell,
+  files and system information do not work until it matches, so a server that swaps certificates is
+  caught (a relay cannot choose its certificates after seeing the other side's).
+- A file the technician asks for is not looked up, opened or measured until the employee has said yes
+  to the path as requested; the employee then sees the real path and size and agrees again. Network
+  (UNC) and device paths are refused outright, and every refusal reads the same.
+- When a command ends, or access is revoked or the session ends, everything it started in its process
+  group is killed. A program written to detach itself (for example with `setsid`) can survive; the
+  consent text says so.
 - The employee can revoke any capability or end the session at any time; the agent applies it locally
   first, kills running commands, and deletes partial files.
 - The session service relays signaling only. Command text, output and file bytes travel on end-to-end
@@ -159,11 +176,21 @@ drive. Before a release, with the service in dev mode and Chrome or Edge:
 2. The page shows Bob's name, email and department. No screen picker has appeared yet.
 3. Click **Allow**: the browser's picker appears. Choose a window. The red banner "Your screen is shared
    with Bob (senior technician)" appears across the top and stays there.
-4. In the console open the session: the Screen tab shows the window and the security code. Confirm the
-   code on the employee page ("Yes, it matches"). Send a chat message both ways.
+4. In the console open the session: the Screen tab shows the window and the security code. Read it out
+   and type it into the employee page; a wrong code closes the connection. Send a chat message both ways.
 5. Click **Stop sharing** (or use the browser's own stop button): the banner returns to "not being shared",
    the console's video stops, and the audit log has a `consent_changed` record without `view`.
 6. End the session from the console: the employee page says the session is over.
+
+## Known gaps and TODO for v1.1
+
+- TODO (v1.1): refusals the agent makes before it asks the server (a bad path, a name that is not
+  allowed, a capability that was never granted) are only in the employee's local log. Report them
+  centrally as a rate-limited `op_refused` message (capability and code, no content) so that a technician
+  probing for access shows up in the audit log.
+- The audit log is read in full for each `GET /audit`; stream it or index it by sequence number.
+- Window/OS limits: the shell, Zone.Identifier, taskkill and elevation checks on Windows and macOS were
+  not exercised by the automated tests (see `docs/design/v1-checklist.md`).
 
 ## Not in v1
 

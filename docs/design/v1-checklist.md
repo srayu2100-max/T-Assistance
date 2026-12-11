@@ -46,7 +46,7 @@ Test paths are relative to the package. Status: **Met**, **Met, not verifiable h
 | 22 | Met | `AG/src/policy.ts` + `requests.ts` (gate checked before and again after every await) | `policy.test.ts`; `e2e.test.ts` (e), (f), (g), (h) |
 | 23 | Met | `session.ts` `revoke`: policy first, then kill/abort, then tell the server | `e2e.test.ts` (e) |
 | 24 | Met | `peer.ts`: one connection per participant, offer fingerprint recorded, channels accepted only on that connection | `e2e.test.ts` |
-| 25 | Met | `PR/src/sas.ts`, `peer.ts`, `session.ts` | `PR/test/sas.test.ts`; `e2e.test.ts` (a), (h) mismatch closes the peer |
+| 25 | Met (after review H1) | `PR/src/sas.ts` (`computeSasCommitment`), `AG/src/dtls.ts`, `peer.ts`, `session.ts` (`onCommitRequest`, `onOffer`), `RC/src/agent-client.ts` (`connect`, `handleSignal`). The agent commits to its certificate before the offer exists; the console refuses an answer that does not match; the employee types the code. A second mismatch removes the participant (`manager.setSas`) | `PR/test/sas.test.ts`; `RC/test/client.test.ts` (swapped certificate, wrong nonce, no offer before commitment); `AG/test/sas-commit.test.ts`; `AG/test/e2e.test.ts` (a), (h); `SS/test/sharing.test.ts`; `apps/web-endpoint/test/peer.test.ts` |
 | 26 | Met | `session.ts` loss timer (default 30 s, configurable for tests) | `e2e.test.ts` (j) |
 | 27 | Met | `session.ts`, `ui/terminal.ts` (banner after every event and every 30 s); SIGINT/SIGHUP/SIGTERM in `main.ts` | `misc.test.ts` (banner timer), `e2e.test.ts` (i); the signal handlers themselves are only smoke-tested by hand |
 | 28 | Met | `sanitizeForDisplay` in `session.ts`, `requests.ts`, `terminal.ts` | `e2e.test.ts` (k), `misc.test.ts` |
@@ -58,7 +58,7 @@ Test paths are relative to the package. Status: **Met**, **Met, not verifiable h
 | --- | --- | --- | --- |
 | 30 | Met; cmd.exe and PowerShell invocations **not verifiable here** | `AG/src/ops/shell.ts` | `shell.test.ts` (posix) |
 | 31 | Met | `shell.ts` (`childEnv`, cwd home, stdin ignored) | `shell.test.ts` |
-| 32 | Met posix; **not verifiable here** Windows `taskkill` | `shell.ts` | `shell.test.ts` (grandchild killed), `e2e.test.ts` (e) |
+| 32 | Met posix (after review M1: the whole process group is killed as soon as the shell exits, and on timeout, revoke and end); **not verifiable here** Windows `taskkill` | `shell.ts` (`reapTree`) | `shell.test.ts` (background job after exit, after revoke, after end), `e2e.test.ts` (e) and (M1) |
 | 33 | Met | `shell.ts`, `requests.ts` (pieces of 8 000 chars so JSON escaping stays under 64 KiB) | `shell.test.ts` (truncation) |
 | 34 | Met | `shell.ts` | `shell.test.ts` (busy, rate_limited, too_large) |
 | 35 | Met | single argument to a fixed shell | `shell.test.ts` (no second expansion) |
@@ -74,7 +74,7 @@ Test paths are relative to the package. Status: **Met**, **Met, not verifiable h
 | 40 | Met | `validateFileName` | `files.test.ts` |
 | 41 | Met | `wx` partial, `fs.link`, `name (n).ext` | `files.test.ts`, `e2e.test.ts` (c) |
 | 42 | **Met, not verifiable here** | `PushWriter.finish` writes `:Zone.Identifier` on win32 | none (needs NTFS) |
-| 43 | Met | `preparePull`, `readChunks` (re-checks dev/ino/size), employee approval per file | `files.test.ts`, `e2e.test.ts` (d) |
+| 43 | Met (after review M3: text-only vetting first, employee asked about the requested path before any stat, open or hash, then again with the real path and size; one generic error; UNC and device paths refused) | `vetRequestedPath`, `preparePull`, `readChunks` (re-checks dev/ino/size), `requests.ts` `pullRequest` | `files.test.ts`, `e2e.test.ts` (d) and (M3) |
 | 44 | Met | `TransferLimiter`; partials deleted on failure, cancel, revoke, end | `files.test.ts`, `e2e.test.ts` |
 
 ## 6.7 to 6.9
@@ -89,4 +89,4 @@ Test paths are relative to the package. Status: **Met**, **Met, not verifiable h
 | 50 | Met | no `dangerouslySetInnerHTML`; web endpoint uses `textContent` only | `apps/console/test/safety.test.ts` |
 | 51 | Met | `limits.ts`; body, payload, SDP, ICE, field sizes enforced by schemas and hub | `schemas.test.ts`, `relay.test.ts` |
 | 52 | Met | manager and hub limits | `sessions.test.ts`, `sharing.test.ts`, `relay.test.ts` |
-| 53 | Partial | token store, rate limiters, directory and join guard have size bounds and sweeps; per-session maps (ops, ICE counters) are bounded per session and die with it | `tokens.test.ts`, `ratelimit.test.ts`; no single test asserts every map |
+| 53 | Partial | token store, rate limiters, directory and join guard have size bounds and sweeps; per-session maps (ops, ICE counters) are bounded per session and die with it; after review M5 participant entries (16), retained ended sessions (5000 plus the 24 h sweep) and session creation (10 per minute per technician) are bounded too | `tokens.test.ts`, `ratelimit.test.ts`, `bounds.test.ts`; no single test asserts every map |
