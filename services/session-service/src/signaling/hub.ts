@@ -163,6 +163,13 @@ export class SignalingHub {
       }
     }
   }
+  /** ICE past the per-pair cap is answered, and counts as an invalid message, so a flood ends in a close (4400). */
+  private iceOverCap(conn: Conn): void {
+    conn.invalid++;
+    this.sendError(conn, "rate_limited", "Too many ICE candidates");
+    if (conn.invalid >= LIMITS.wsInvalidMessagesBeforeClose) this.closeConn(conn, CLOSE.badMessages, "too many invalid messages");
+  }
+
   private invalid(conn: Conn, message: string): void {
     conn.invalid++;
     this.sendError(conn, "bad_request", message);
@@ -412,7 +419,7 @@ export class SignalingHub {
           return;
         }
         if (msg.to !== "endpoint") return this.invalid(conn, "ice must be addressed to endpoint");
-        if (!this.countIce(conn, "up")) return this.sendError(conn, "rate_limited", "Too many ICE candidates");
+        if (!this.countIce(conn, "up")) return this.iceOverCap(conn);
         this.send(ep, { type: "ice", from: p.id, candidate: msg.candidate as IceCandidateInit });
         return;
       }
@@ -448,7 +455,7 @@ export class SignalingHub {
           this.send(tc, { type: "answer", from: "endpoint", sdp: msg.sdp, nonce: msg.nonce });
           return;
         }
-        if (!this.countIce(conn, `down:${p.id}`)) return this.sendError(conn, "rate_limited", "Too many ICE candidates");
+        if (!this.countIce(conn, `down:${p.id}`)) return this.iceOverCap(conn);
         this.send(tc, { type: "ice", from: "endpoint", candidate: msg.candidate as IceCandidateInit });
         return;
       }

@@ -197,6 +197,12 @@ describe("join and the happy path", () => {
       .post("/sessions/join")
       .send({ code: s.code, endpoint: ep.info, deviceKey: { ...ep.jwk, x: "AAAA", y: "AAAA" } });
     expect(r.status).toBe(400);
+    // a wrong code with the same bad key gets the same answer: the key is checked first, so the 400 is no oracle for live codes
+    const wrong = await request(w.h.server)
+      .post("/sessions/join")
+      .send({ code: "000 000 000", endpoint: ep.info, deviceKey: { ...ep.jwk, x: "AAAA", y: "AAAA" } });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body).toEqual(r.body);
     // and the code is still usable afterwards
     expect((await ep.rawJoin(s.code)).status).toBe(200);
   });

@@ -11,6 +11,9 @@ const CAP_TEXT: Record<Exclude<Capability, "view">, (n: string) => string> = {
   files_pull: (n) => `Let ${n} ask for files from this PC (you approve each file)`,
 };
 
+/** U+23CE, built from its code point (this file is plain ASCII). */
+const RETURN_MARK = String.fromCodePoint(0x23ce);
+
 const CAPS: Array<Exclude<Capability, "view">> = ["chat", "sysinfo", "shell", "files_push", "files_pull"];
 
 export function formatBytes(n: number): string {
@@ -77,8 +80,16 @@ export class TerminalUi implements EmployeeUi {
   private write(text: string): void {
     this.out.write(text + "\n");
   }
+  /** One line of untrusted text: a newline becomes a visible marker, so it can never start a fake agent line. */
   private s(text: string): string {
-    return sanitizeForDisplay(text, 500);
+    return sanitizeForDisplay(text, 500).replace(/\n/g, ` ${RETURN_MARK} `);
+  }
+  /** Untrusted multi-line text (a command): every line carries the prefix, so no line can pass for agent output. */
+  private block(text: string): string {
+    return sanitizeForDisplay(text, 2000)
+      .split("\n")
+      .map((l) => `  | ${l}`)
+      .join("\n");
   }
 
   private ask(question: string): Promise<string> {
@@ -190,7 +201,7 @@ export class TerminalUi implements EmployeeUi {
   async approveCommand(req: { participantName: string; shell: string; command: string }): Promise<boolean> {
     this.write("");
     this.write(`${this.s(req.participantName)} wants to run this command (${this.s(req.shell)}) as you:`);
-    this.write(`  ${this.s(req.command).replace(/\n/g, "\n  ")}`);
+    this.write(this.block(req.command));
     return this.yesNo("Run it?");
   }
 

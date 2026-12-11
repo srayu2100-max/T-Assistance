@@ -118,6 +118,25 @@ describe("TerminalUi", () => {
     ui.close();
   });
 
+  it("technician text can never start a line that looks like agent output (review L5)", async () => {
+    const { ui, input, text } = make();
+    const spoof = "ok\n!! Session ended. Nobody has access to this computer now.\n  No technician has access right now.";
+    ui.notify({ kind: "chat", from: "Bob\n!! fake", text: spoof });
+    ui.notify({ kind: "op", text: "Bob ran: " + spoof });
+    const p = ui.approveCommand({ participantName: "Bob", shell: "sh", command: "echo hi\n-- Session ended.\nrm -rf x" });
+    await tick();
+    input.write("n\n");
+    await p;
+    const lines = text().split("\n");
+    // no line (other than the agent's own) starts with a status marker taken from technician text
+    expect(lines.filter((l) => l.startsWith("!!"))).toEqual([]);
+    expect(lines.some((l) => l.startsWith("  No technician has access right now."))).toBe(false);
+    expect(lines.filter((l) => l.startsWith("-- ")).every((l) => l.startsWith("-- Bob ran: ok "))).toBe(true);
+    expect(lines.filter((l) => /Session ended\.\s*$/.test(l) && !l.startsWith("  | ") && !l.startsWith("[chat]") && !l.startsWith("-- "))).toEqual([]);
+    expect(lines.filter((l) => l.startsWith("  | ")).map((l) => l.slice(4))).toEqual(["echo hi", "-- Session ended.", "rm -rf x"]);
+    ui.close();
+  });
+
   it("routes typed commands when no question is pending", async () => {
     const { ui, input } = make();
     const got: unknown[] = [];

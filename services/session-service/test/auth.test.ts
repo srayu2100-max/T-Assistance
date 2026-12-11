@@ -192,6 +192,14 @@ describe("dev login", () => {
     expect(r.body.devUsers.map((u: { id: string }) => u.id)).toEqual(["alice", "bob", "carol", "dave", "erin"]);
   });
 
+  it("refuses proxied requests (X-Forwarded-For, Forwarded, X-Real-IP) even from loopback (review L7)", async () => {
+    for (const h of ["X-Forwarded-For", "Forwarded", "X-Real-IP"]) {
+      const r = await request(t.app).post("/auth/dev-login").set("Origin", ORIGIN).set(h, "203.0.113.9").send({ userId: "alice" });
+      expect(r.status, h).toBe(403);
+      expect(r.headers["set-cookie"]).toBeUndefined();
+    }
+  });
+
   it("works from loopback, sets the cookie, audits, and /auth/me reflects the user", async () => {
     const agent = request.agent(t.app);
     const r = await devLogin(agent, "bob");

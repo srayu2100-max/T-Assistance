@@ -393,3 +393,16 @@ describe("SAS mismatches (review H1 interpretation)", () => {
     void sessionId;
   });
 });
+
+describe("an owner the employee withdraws consent from (review L6)", () => {
+  it("ends the session instead of leaving guests with no owner", async () => {
+    const { tech: bob, sessionId, epWs, participantId } = await base();
+    const carol = await TestTech.login(w, "carol");
+    const g = await addGuest(bob, carol, sessionId, ["chat"]);
+    epWs.send({ type: "consent", participantId: g.participantId, granted: ["chat"] });
+    await new Promise((r) => setTimeout(r, 100));
+    epWs.send({ type: "consent", participantId, granted: null });
+    await epWs.waitFor("end");
+    expect((await bob.get(`/sessions/${sessionId}`)).body.session.status).toBe("ended");
+  });
+});

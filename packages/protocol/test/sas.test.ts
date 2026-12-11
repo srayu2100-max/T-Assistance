@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeSas, extractFingerprint, formatSas, sha256Hex } from "../src/index.js";
+import { computeSas, computeSasCommitment, extractFingerprint, formatSas, newSasNonce, sha256Hex, verifySasCommitment } from "../src/index.js";
 
 const A = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0").toUpperCase()).join(":");
 const B = Array.from({ length: 32 }, (_, i) => (255 - i).toString(16).padStart(2, "0").toUpperCase()).join(":");
@@ -47,5 +47,29 @@ describe("extractFingerprint", () => {
 describe("sha256Hex", () => {
   it("hashes", async () => {
     expect(await sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  });
+});
+
+describe("SAS commitment (review H1)", () => {
+  const fp = Array(32).fill("AB").join(":");
+  const other = Array(32).fill("CD").join(":");
+  const nonce = "0123456789abcdef0123456789abcdef";
+  it("verifies only the exact fingerprint and nonce, and is case-insensitive about the fingerprint", async () => {
+    const c = await computeSasCommitment(fp, nonce);
+    expect(c).toMatch(/^[0-9a-f]{64}$/);
+    expect(await verifySasCommitment(c, fp, nonce)).toBe(true);
+    expect(await verifySasCommitment(c, fp.toLowerCase(), nonce)).toBe(true);
+    expect(await verifySasCommitment(c, other, nonce)).toBe(false);
+    expect(await verifySasCommitment(c, fp, "f".repeat(32))).toBe(false);
+    expect(await verifySasCommitment("0".repeat(64), fp, nonce)).toBe(false);
+    expect(await verifySasCommitment("short", fp, nonce)).toBe(false);
+    expect(await verifySasCommitment(c, "not a fingerprint", nonce)).toBe(false);
+  });
+  it("rejects malformed inputs and makes fresh nonces", async () => {
+    await expect(computeSasCommitment(fp, "xyz")).rejects.toThrow();
+    await expect(computeSasCommitment("zz", nonce)).rejects.toThrow();
+    const a = newSasNonce();
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(newSasNonce()).not.toBe(a);
   });
 });

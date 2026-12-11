@@ -125,6 +125,13 @@ describe("offer, answer and ICE relay", () => {
     expect((await epWs.next("error")).code).toBe("forbidden");
   });
 
+  it("closes a socket that keeps sending ICE past the cap (review L1)", async () => {
+    w = await startWorld();
+    const { techWs } = await connectedSession(w, "bob", ["chat"], ["chat"]);
+    for (let i = 0; i < 70; i++) techWs.send({ type: "ice", to: "endpoint", candidate: { candidate: `candidate:${i}` } });
+    expect((await techWs.waitClose(5000)).code).toBe(4400);
+  });
+
   it("caps ICE candidates at 50 per pair and direction", async () => {
     w = await startWorld();
     const { epWs, techWs } = await connectedSession(w, "bob", ["chat"], ["chat"]);
@@ -248,6 +255,21 @@ describe("op_authorize", () => {
     expect(replies.filter((r) => r.ok)).toHaveLength(20);
     expect(replies[20]).toMatchObject({ ok: false, reason: "rate_limited" });
     expect(auditOf("chat_message").filter((r) => r.event.outcome === "denied")).toHaveLength(2);
+  });
+
+  it("op_authorize with made-up participant ids shares one bucket and does not affect the real participant or other sessions (review L2)", async () => {
+    w = await startWorld();
+    const a = await connectedSession(w, "bob", ["chat"], ["chat"]);
+    const b = await connectedSession(w, "alice", ["chat"], ["chat"], { sas: false });
+    for (let i = 0; i < 30; i++) {
+      const r = await ask(a.epWs, chatOp(`ghost-${i}`));
+      expect(r.ok).toBe(false);
+    }
+    // the ghosts ran into the limiter together ...
+    expect((await ask(a.epWs, chatOp("ghost-x"))).reason).toBe("rate_limited");
+    // ... but the real participant, and the other session, are untouched
+    expect((await ask(a.epWs, chatOp(a.participantId))).ok).toBe(true);
+    expect((await ask(b.epWs, chatOp(b.participantId))).ok).toBe(true);
   });
 
   it("limits sysinfo to one per 5 seconds per participant", async () => {

@@ -46,6 +46,16 @@ const REDACTIONS: Array<[RegExp, string]> = [
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
   [/(password|passwd|pwd|secret|token|apikey|api_key|key)\s*[=:]\s*\S+/gi, REDACTED],
   [/-(p|password|pass)\s+\S+/gi, REDACTED],
+  // curl -u user:pass, --user user:pass, --proxy-user user:pass
+  [/(\s(?:-u|--user|--proxy-user)[\s=]+)[^\s:]*:\S+/gi, `$1${REDACTED}`],
+  // mysql -pSECRET (password glued to the flag; the spaced form is covered above)
+  [/\b(mysql|mysqldump|mysqladmin|mariadb)(\s[^\n;|&]*?)\s-p\S+/gi, `$1$2 -p${REDACTED}`],
+  // net user NAME PASSWORD /add (a following switch means there is no password)
+  [/(\bnet1?\s+user\s+\S+\s+)(?!\/)\S+/gi, `$1${REDACTED}`],
+  // a bare bearer token, with or without the header name
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`],
+  // PowerShell: $env:NAME = "value"
+  [/\$env:\w+\s*=\s*("[^"]*"|'[^']*'|\S+)/gi, REDACTED],
 ];
 
 /**

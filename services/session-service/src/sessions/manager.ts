@@ -322,6 +322,14 @@ export class SessionManager {
     endpoint: EndpointInfo,
     deviceKey: JsonWebKeyLike,
   ): Promise<JoinResponse | undefined> {
+    // The device key is checked FIRST, whatever the code is: a 400 for a bad key must not reveal whether the
+    // code is live (and must not leave the code usable without having consumed a failure).
+    try {
+      const key = createPublicKey({ key: deviceKey as never, format: "jwk" });
+      if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error("not P-256");
+    } catch {
+      throw new HttpError(400, "bad_request", "deviceKey must be an EC P-256 public key");
+    }
     const normalized = normalizeCode(rawCode);
     // Same work for every outcome: hash, look up, then decide.
     const hash = hashCode(normalized ?? "invalid-" + rawCode.slice(0, 32));
@@ -329,16 +337,10 @@ export class SessionManager {
     const nowMs = this.now();
     if (!normalized || !rec || rec.session.status !== "waiting_for_endpoint" || rec.codeHash !== hash) return undefined;
     if (rec.codeExpiresAt <= nowMs) {
-      await this.expireCode(rec);
+      // End the session in the background: the answer must not be slower (audit fsync) than for a wrong code.
+      void this.expireCode(rec).catch((err) => this.ctx.logger.error("expiring a join code failed", { error: String(err) }));
       return undefined;
     }
-    try {
-      const key = createPublicKey({ key: deviceKey as never, format: "jwk" });
-      if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error("not P-256");
-    } catch {
-      throw new HttpError(400, "bad_request", "deviceKey must be an EC P-256 public key");
-    }
-
     // Single use: consume the code before any await.
     this.store.dropCode(hash);
     rec.codeHash = undefined;
@@ -472,8 +474,9 @@ export class SessionManager {
         outcome: "denied",
         detail: { participantId: p.id, userId: p.technician.id },
       });
-      if (p.isOwner && pending) {
-        await this.endSession(rec, "endpoint", "declined");
+      if (p.isOwner) {
+        // Without an active owner nobody could invite, remove, transfer or end the session: end it.
+        await this.endSession(rec, "endpoint", pending ? "declined" : "ended");
       } else {
         this.emit({ kind: "participant_gone", sessionId, participantId: p.id, reason: "rejected" });
         this.emitSnapshot(rec);
@@ -969,7 +972,9 @@ export class SessionManager {
 
     if (!rec) return { ok: false, reason: "session_ended" };
     // Flood control first: every attempt counts, allowed or not.
-    if (!this.opLimiter.take(msg.participantId)) return deny("rate_limited");
+    // Keyed by session and a participant that exists; every unknown id shares one bucket, so random ids from a
+    // joined endpoint can neither fill the table nor lock other sessions out.
+    if (!this.opLimiter.take(`${sessionId}:${p?.id ?? "?"}`)) return deny("rate_limited");
     if (msg.summary.op !== msg.op || entry.cap !== msg.capability) return deny("bad_request");
     if (rec.session.status !== "connected") return deny("session_ended");
     if (!p || p.state !== "active") return deny("not_authorized_by_server");
@@ -978,7 +983,7 @@ export class SessionManager {
     if (!p.ceiling.includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.consent.includes(entry.cap)) return deny("not_granted");
     if (SAS_GATED.includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
-    if (msg.op === "sysinfo.get" && !this.sysinfoLimiter.take(msg.participantId)) return deny("rate_limited");
+    if (msg.op === "sysinfo.get" && !this.sysinfoLimiter.take(`${sessionId}:${msg.participantId}`)) return deny("rate_limited");
     if (rec.ops.has(msg.opId)) return deny("bad_request");
     if (rec.ops.size >= MAX_OPS_PER_SESSION) {
       let dropped = false;

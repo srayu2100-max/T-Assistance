@@ -18,6 +18,9 @@ await recordAudit(handle.ctx, {
   outcome: "success",
   detail: { authMode: config.authMode, version: config.version, ...(config.authMode === "dev" ? { devLoginEnabled: true } : {}) },
 });
-handle.server.listen(config.port, () => {
-  console.log(`session-service listening on :${config.port} (auth: ${config.authMode})`);
-});
+// Dev mode accepts anyone who can reach the socket as a chosen user, so it listens on the loopback interface only.
+// A reverse proxy or tunnel on this machine would otherwise make every remote request look local.
+const host = config.authMode === "dev" ? "127.0.0.1" : undefined;
+const onListening = () => console.log(`session-service listening on ${host ?? ""}:${config.port} (auth: ${config.authMode})`);
+if (host) handle.server.listen(config.port, host, onListening);
+else handle.server.listen(config.port, onListening);

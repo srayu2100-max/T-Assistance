@@ -92,8 +92,27 @@ const cts: Case[] = [
   },
   {
     name: "answer",
-    valid: { type: "answer", to: "p1", sdp: "v=0" },
-    invalid: [["oversize sdp", { type: "answer", to: "p1", sdp: big(LIMITS.sdpBytes + 1) }]],
+    valid: { type: "answer", to: "p1", sdp: "v=0", nonce: "0123456789abcdef0123456789abcdef" },
+    invalid: [
+      ["oversize sdp", { type: "answer", to: "p1", sdp: big(LIMITS.sdpBytes + 1), nonce: "0123456789abcdef0123456789abcdef" }],
+      ["missing nonce", { type: "answer", to: "p1", sdp: "v=0" }],
+      ["short nonce", { type: "answer", to: "p1", sdp: "v=0", nonce: "abcd" }],
+    ],
+  },
+  {
+    name: "commit_request",
+    valid: { type: "commit_request", to: "endpoint" },
+    invalid: [["other target", { type: "commit_request", to: "p1" }]],
+  },
+  {
+    name: "commit",
+    valid: { type: "commit", to: "p1", commitment: sha },
+    invalid: [["not a sha-256", { type: "commit", to: "p1", commitment: "abc" }]],
+  },
+  {
+    name: "sas_reset",
+    valid: { type: "sas_reset", participantId: "p1" },
+    invalid: [["missing participant", { type: "sas_reset" }]],
   },
   {
     name: "ice",
@@ -147,7 +166,9 @@ const stc: Case[] = [
   },
   { name: "consent_request", valid: { type: "consent_request", participantId: "p1", requested: ["shell"] }, invalid: [["missing field", { type: "consent_request", requested: [] }]] },
   { name: "offer", valid: { type: "offer", from: "p1", sdp: "v=0" }, invalid: [["empty sdp", { type: "offer", from: "p1", sdp: "" }]] },
-  { name: "answer", valid: { type: "answer", from: "endpoint", sdp: "v=0" }, invalid: [["wrong from", { type: "answer", from: "p1", sdp: "v=0" }]] },
+  { name: "answer", valid: { type: "answer", from: "endpoint", sdp: "v=0", nonce: "0123456789abcdef0123456789abcdef" }, invalid: [["wrong from", { type: "answer", from: "p1", sdp: "v=0", nonce: "0123456789abcdef0123456789abcdef" }], ["missing nonce", { type: "answer", from: "endpoint", sdp: "v=0" }]] },
+  { name: "commit_request", valid: { type: "commit_request", from: "p1" }, invalid: [["missing from", { type: "commit_request" }]] },
+  { name: "commit", valid: { type: "commit", from: "endpoint", commitment: sha }, invalid: [["wrong from", { type: "commit", from: "p1", commitment: sha }]] },
   { name: "ice", valid: { type: "ice", from: "p1", candidate: { candidate: "c" } }, invalid: [["bad candidate", { type: "ice", from: "p1", candidate: 3 }]] },
   { name: "op_authorized", valid: { type: "op_authorized", opId: "o", ok: false, reason: "not_granted" }, invalid: [["bad reason", { type: "op_authorized", opId: "o", ok: false, reason: "because" }]] },
   { name: "participant_gone", valid: { type: "participant_gone", participantId: "p1", reason: "removed" }, invalid: [["bad reason", { type: "participant_gone", participantId: "p1", reason: "died" }]] },

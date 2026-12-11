@@ -59,6 +59,24 @@ describe("redactCommand", () => {
     expect(out).not.toContain("bob");
     expect(out).toContain("example.com/r.git");
   });
+  it("redacts the secret forms the first version missed (review L8)", () => {
+    const cases: Array<[string, string]> = [
+      ["curl -u admin:S3cret https://x", "S3cret"],
+      ["curl --user admin:S3cret https://x", "S3cret"],
+      ["curl --proxy-user=bob:S3cret https://x", "S3cret"],
+      ["mysql -u root -pS3cret db", "S3cret"],
+      ["mysqldump --single-transaction -pS3cret db", "S3cret"],
+      ["net user bob P@ss123 /add", "P@ss123"],
+      ["curl -H 'X-Auth: y' -H 'Authorization: Bearer abc.def' x", "abc.def"],
+      ["echo Bearer abc.def.ghi | tool", "abc.def.ghi"],
+      ['$env:DB_PASS = "S3cret value"', "S3cret"],
+      ["$env:DB_PASS='S3cret'; run", "S3cret"],
+    ];
+    for (const [cmd, secret] of cases) expect(redactCommand(cmd), cmd).not.toContain(secret);
+  });
+  it("keeps harmless commands readable", () => {
+    for (const c of ["net user bob /add", "net user", "ls -p", "curl -u root https://x", "find . -print", "mysql -u root db"]) expect(redactCommand(c), c).toBe(c);
+  });
   it("truncates to 2000 chars", () => {
     expect(redactCommand("a".repeat(5000)).length).toBe(2000);
   });

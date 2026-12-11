@@ -113,6 +113,11 @@ export function authRoutes(deps: AuthRouteDeps): Router {
         sendError(res, 403, "forbidden", "Dev login is only available from the local machine");
         return;
       }
+      // A local reverse proxy or tunnel makes remote requests look like loopback; proxied requests say so.
+      if (req.headers["x-forwarded-for"] !== undefined || req.headers["forwarded"] !== undefined || req.headers["x-real-ip"] !== undefined) {
+        sendError(res, 403, "forbidden", "Dev login is refused for proxied requests");
+        return;
+      }
       const body = safeParse(DevLoginBodySchema, req.body);
       const devUser = body.ok ? findDevUser(body.value.userId) : undefined;
       if (!devUser) {
