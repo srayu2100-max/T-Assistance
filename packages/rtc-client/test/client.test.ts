@@ -143,8 +143,9 @@ describe("AgentClient against a stub agent (real loopback WebRTC)", () => {
         const ch = stub.pc.createDataChannel(`file:${transferId}`, { ordered: true });
         ch.binaryType = "arraybuffer";
         ch.onopen = () => {
-          for (let o = 0; o < data.length; o += LIMITS.fileChunkBytes) ch.send(data.slice(o, o + LIMITS.fileChunkBytes));
+          // Extra bytes go first so the overrun is detected deterministically on the last real chunk.
           if (opts.extra) ch.send(new Uint8Array(opts.extra));
+          for (let o = 0; o < data.length; o += LIMITS.fileChunkBytes) ch.send(data.slice(o, o + LIMITS.fileChunkBytes));
         };
       };
       if (opts.channelFirst) {

@@ -1,5 +1,5 @@
-# Local development dependencies. The scaffold does not use them yet;
-# they are here so the data and relay layers can be wired up next.
+# Local helpers. Version 1 keeps sessions in memory and the audit log in a file, so only coturn is used;
+# postgres and redis are kept for the persistence work planned after v1.
 services:
   postgres:
     image: postgres:16

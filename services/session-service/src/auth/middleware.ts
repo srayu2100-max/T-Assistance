@@ -123,12 +123,12 @@ export function requireUserOrEndpoint(config: Config, tokens: TokenStore): Reque
 
 /** Allow an Origin that is absent (non-browser agent) or in the allow list; refuse any other. */
 export function rejectForeignOrigin(config: Config): RequestHandler {
-  return (req, res, next) => {
+  return tagGuard((req, res, next) => {
     const origin = req.headers.origin;
     if (typeof origin === "string" && !config.allowedOrigins.includes(origin)) {
       sendError(res, 403, "forbidden", "Origin not allowed");
       return;
     }
     next();
-  };
+  }, "origin_filter");
 }

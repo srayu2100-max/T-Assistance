@@ -135,6 +135,22 @@ describe("TerminalUi", () => {
     ui.close();
   });
 
+  it("reprints the banner on a timer and after every event", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let text = "";
+    output.on("data", (d) => (text += d.toString()));
+    const ui = new TerminalUi({ input, output, bannerIntervalMs: 40 });
+    ui.showBanner({ connected: true, technicians: [{ participantId: "p", name: "Alice", effective: ["chat", "shell"], sasConfirmed: false }] });
+    await new Promise((r) => setTimeout(r, 200));
+    const count = (text.match(/T-Assistance is active/g) ?? []).length;
+    expect(count).toBeGreaterThanOrEqual(3);
+    expect(text).toContain("Alice: chat, shell (security code not confirmed)");
+    expect(text).toContain("`end` to stop");
+    expect(text).toContain("`revoke <capability>");
+    ui.close();
+  });
+
   it("formats bytes", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KiB");
