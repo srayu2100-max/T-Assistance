@@ -169,7 +169,7 @@ export class AgentSession {
   // ==================================================================== join
   private async join(rawCode: string): Promise<void> {
     const code = rawCode.replace(/[\s-]/g, "");
-    if (!/^[0-9A-Za-z]{4,32}$/.test(code)) throw new StartError("That does not look like a join code.");
+    if (!/^\d{9}$/.test(code)) throw new StartError("That does not look like a join code: it has 9 digits.");
     const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
     this.privateKey = pair.privateKey;
     const j = (await webcrypto.subtle.exportKey("jwk", pair.publicKey)) as { kty: string; crv: string; x: string; y: string };

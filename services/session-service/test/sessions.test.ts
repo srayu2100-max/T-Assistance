@@ -537,7 +537,7 @@ describe("consent, end and expiry", () => {
     await ep2.connectOk();
     for (let i = 0; i < 9; i++) {
       w.clock.t += 55 * 60_000;
-      w.h.manager.peek(s2.sessionId)!.lastActivityAt = w.clock.t; // keep it busy
+      (w.h.manager.peek(s2.sessionId) as { lastActivityAt: number }).lastActivityAt = w.clock.t; // keep it busy
       await w.h.manager.sweep();
     }
     expect(w.h.manager.snapshot(s2.sessionId)).toMatchObject({ status: "ended", endReason: "expired" });
