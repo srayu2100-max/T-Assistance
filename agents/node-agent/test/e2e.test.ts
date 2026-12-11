@@ -95,6 +95,18 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(sha(readFileSync(join(dest, "data.bin")))).toBe(sha(data));
   }, 60_000);
 
+  it("(M4) many sequential pushes on one connection all succeed", async () => {
+    rig = await startRig();
+    const dest = join(rig.home, "Downloads", "T-Assistance");
+    for (let i = 0; i < 8; i++) {
+      const data = randomBytes(2000 + i);
+      const r = await rig.client.push(`seq-${i}.bin`, data);
+      expect(r.savedAs).toBe(`seq-${i}.bin`);
+      expect(sha(readFileSync(join(dest, `seq-${i}.bin`)))).toBe(sha(data));
+    }
+    await until(() => ofType(rig!, "file_push_finished").length === 8, 4000, "8 push audits");
+  }, 60_000);
+
   it("push with an unsafe name or too-large size is refused", async () => {
     rig = await startRig({ config: { maxFileBytes: 1000 } });
     expect((await rejects(rig.client.push("../evil", new Uint8Array(3)))).code).toBe("unsafe_path");
