@@ -41,19 +41,21 @@ export function authRoutes(deps: AuthRouteDeps): Router {
     res.json(body);
   });
 
-  async function finishLogin(req: Request, res: Response, u: (typeof DEV_USERS)[number], amr: string[]): Promise<boolean> {
+  async function finishLogin(_req: Request, res: Response, u: (typeof DEV_USERS)[number], amr: string[], auditSuccess = true): Promise<boolean> {
     const issued = tokens.issueConsoleToken(u);
     if (!issued) {
       sendError(res, 503, "busy", "Too many sessions; try again later");
       return false;
     }
     try {
-      await recordAudit(ctx, {
-        type: "auth_login_succeeded",
-        actor: techActor(u),
-        outcome: "success",
-        detail: { userId: u.id, roles: u.roles, teams: u.teams, amr },
-      });
+      if (auditSuccess) {
+        await recordAudit(ctx, {
+          type: "auth_login_succeeded",
+          actor: techActor(u),
+          outcome: "success",
+          detail: { userId: u.id, roles: u.roles, teams: u.teams, amr },
+        });
+      }
     } catch (err) {
       tokens.revokeConsoleToken(issued.token);
       ctx.logger.error("login refused: audit unavailable", { error: String(err) });
@@ -127,7 +129,7 @@ export function authRoutes(deps: AuthRouteDeps): Router {
       }).catch((err: unknown) => {
         throw new HttpError(503, "internal", `Audit log unavailable: ${String(err)}`);
       });
-      if (!(await finishLogin(req, res, devUser, []))) return;
+      if (!(await finishLogin(req, res, devUser, [], false))) return;
       res.json({ user: devUser });
     }));
   }

@@ -10,8 +10,15 @@ import { type Ctx } from "./ctx.js";
 import { Directory } from "./directory.js";
 import { HttpError, consoleLogger, sendError, type Logger } from "./http.js";
 import { systemClock, type Clock } from "./ratelimit.js";
+import { auditRoutes } from "./routes/audit.js";
 import { authRoutes } from "./routes/auth.js";
 import { directoryRoutes } from "./routes/directory.js";
+import { invitationRoutes, sessionInvitationRoutes } from "./routes/invitations.js";
+import { sessionRoutes } from "./routes/sessions.js";
+import { JoinGuard } from "./sessions/joinguard.js";
+import { SessionManager, type ManagerOptions } from "./sessions/manager.js";
+import { InMemorySessionStore } from "./sessions/store.js";
+import { SignalingHub, type HubOptions } from "./signaling/hub.js";
 
 export interface AppDeps {
   config: Config;
@@ -23,6 +30,10 @@ export interface AppDeps {
   insecureOidc?: boolean;
   /** Tests only: do not print the dev banner. */
   quietDevBanner?: boolean;
+  manager?: ManagerOptions;
+  hub?: HubOptions;
+  /** Tests: do not start the 60 s sweep timer (call manager.sweep() directly). */
+  noSweeper?: boolean;
 }
 
 export interface AppHandle {
@@ -30,6 +41,9 @@ export interface AppHandle {
   server: Server;
   ctx: Ctx;
   oidc?: OidcAuth;
+  manager: SessionManager;
+  hub: SignalingHub;
+  joinGuard: JoinGuard;
   /** Resolves when OIDC discovery has completed (immediately in dev mode). */
   ready: Promise<void>;
   close(): Promise<void>;
@@ -87,11 +101,18 @@ export function createApp(deps: AppDeps): AppHandle {
     res.json({ status: "ok", version: config.version });
   });
 
-  app.use(
-    "/auth",
-    authRoutes({ ctx, oidc, canUseSession: () => false }),
-  );
+  const server = createServer(app);
+  const manager = new SessionManager(ctx, new InMemorySessionStore(), deps.manager);
+  const joinGuard = new JoinGuard(now);
+  const hub = new SignalingHub(server, ctx, manager, deps.hub);
+  if (!deps.noSweeper) manager.startSweeper();
+
+  app.use("/auth", authRoutes({ ctx, oidc, canUseSession: (u, s) => manager.isLiveParticipant(u, s) }));
   app.use("/directory", directoryRoutes(ctx));
+  app.use("/sessions", sessionRoutes(ctx, manager, joinGuard));
+  app.use("/sessions", sessionInvitationRoutes(ctx, manager));
+  app.use("/invitations", invitationRoutes(ctx, manager));
+  app.use("/audit", auditRoutes(ctx));
 
   app.use((_req, res) => {
     sendError(res, 404, "not_found", "Not found");
@@ -113,17 +134,20 @@ export function createApp(deps: AppDeps): AppHandle {
   };
   app.use(onError);
 
-  const server = createServer(app);
-
   return {
     app,
     server,
     ctx,
     oidc,
+    manager,
+    hub,
+    joinGuard,
     ready,
     close: async () => {
       stopBanner?.();
       oidc?.stop();
+      await manager.shutdown();
+      hub.close();
       if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
