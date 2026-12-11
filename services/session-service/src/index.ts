@@ -1,27 +1,16 @@
-import { createServer } from "node:http";
-import express from "express";
-import { ConsoleAuditLog } from "./audit/log.js";
-import { config } from "./config.js";
-import { sessionRoutes } from "./routes/sessions.js";
-import { InMemorySessionStore } from "./sessions/store.js";
-import { attachSignalingHub } from "./signaling/hub.js";
+import { ConfigError, loadConfig } from "./config.js";
+import { createApp } from "./app.js";
 
-const store = new InMemorySessionStore(config.sessionCodeTtlSeconds);
-const audit = new ConsoleAuditLog();
+let config;
+try {
+  config = loadConfig();
+} catch (err) {
+  const message = err instanceof ConfigError ? err.message : String(err);
+  console.error(`FATAL: invalid configuration: ${message}`);
+  process.exit(1);
+}
 
-const app = express();
-app.disable("x-powered-by");
-app.use(express.json({ limit: "64kb" }));
-
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
-});
-
-app.use("/sessions", sessionRoutes(store, audit));
-
-const server = createServer(app);
-attachSignalingHub(server, store, audit);
-
+const { server } = createApp({ config });
 server.listen(config.port, () => {
   console.log(`session-service listening on :${config.port}`);
 });
