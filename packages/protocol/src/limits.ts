@@ -1,0 +1,84 @@
+/** All numeric limits in one place (design section 6.9 and the per-feature items). */
+export const LIMITS = {
+  // request and message sizes
+  jsonBodyBytes: 64 * 1024,
+  wsMaxPayloadBytes: 64 * 1024,
+  ctlMessageBytes: 64 * 1024,
+  sdpBytes: 16 * 1024,
+  iceCandidateChars: 2048,
+  iceCandidatesPerPair: 50,
+
+  // strings
+  chatChars: 2000,
+  displayNameChars: 200,
+  pathChars: 4096,
+  idChars: 128,
+  tokenChars: 256,
+  shortTextChars: 200,
+  commandBytes: 8 * 1024,
+  commandRedactedChars: 2000,
+  auditFieldChars: 2000,
+  fileNameBytes: 200,
+
+  // sessions
+  maxLiveSessions: 500,
+  maxActiveSessionsPerUser: 5,
+  maxParticipants: 4,
+  maxPendingInvitations: 3,
+  invitationTtlSeconds: 15 * 60,
+  codeDigits: 9,
+  defaultCodeTtlSeconds: 600,
+  maxCodeTtlSeconds: 900,
+  defaultSessionMaxHours: 8,
+  idleTimeoutMinutes: 60,
+  consoleTokenAbsoluteHours: 8,
+  consoleTokenIdleMinutes: 30,
+  wsTicketTtlSeconds: 30,
+  turnCredentialTtlSeconds: 600,
+  endpointReconnectGraceSeconds: 30,
+  maxDirectoryResults: 20,
+  maxAuditPageSize: 500,
+
+  // rate limits
+  joinFailuresPerIp: 10,
+  joinFailureWindowSeconds: 15 * 60,
+  joinFailuresGlobalPerMinute: 200,
+  joinGlobalLockoutSeconds: 60,
+  wsMessagesPerSecond: 50,
+  wsBurst: 100,
+  wsInvalidMessagesBeforeClose: 10,
+  opAuthorizePerWindow: 20,
+  opAuthorizeWindowSeconds: 10,
+  sysinfoMinIntervalSeconds: 5,
+  heartbeatIntervalSeconds: 15,
+  helloTimeoutSeconds: 10,
+  sweepIntervalSeconds: 60,
+  maxMapEntries: 10_000,
+
+  // agent: authorisation wait
+  opAuthorizeTimeoutMs: 5000,
+  agentSignalLossSeconds: 30,
+
+  // shell
+  shellDefaultTimeoutMs: 60_000,
+  shellMaxTimeoutMs: 300_000,
+  shellKillGraceMs: 5000,
+  shellOutputCapBytes: 1024 * 1024,
+  shellOutputMessageBytes: 16 * 1024,
+  shellPerParticipant: 1,
+  shellPerAgent: 2,
+  shellPerMinutePerParticipant: 30,
+
+  // files
+  fileChunkBytes: 16 * 1024,
+  fileBufferHighWater: 1024 * 1024,
+  fileBufferLowWater: 256 * 1024,
+  defaultMaxFileBytes: 100 * 1024 * 1024,
+  hardMaxFileBytes: 1024 * 1024 * 1024,
+  transfersPerAgent: 2,
+  transfersPerParticipantPerDirection: 1,
+  collisionSuffixMax: 99,
+} as const;
+
+export const SAS_DOMAIN = "tassist-sas-v1\n";
+export const HELLO_PROOF_DOMAIN = "tassist-hello-v1\n";
