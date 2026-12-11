@@ -82,8 +82,8 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
               <div className="sas" aria-label="Security code">{sasText}</div>
               <p className="muted">
                 {sasConfirmed
-                  ? "The employee confirmed it matches. This connection is verified."
-                  : "Read this code aloud (phone or in person). The employee confirms it on their screen. Shell, files and system information stay locked until they do."}
+                  ? "The employee typed this code correctly. This connection is verified."
+                  : "Read this code aloud (phone or in person). The employee types what they hear on their computer; it is never shown to them in writing. Shell, files and system information stay locked until they do. Never send this code by chat or email."}
               </p>
             </div>
           )}

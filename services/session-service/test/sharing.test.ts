@@ -358,3 +358,38 @@ describe("transfer", () => {
     expect(s.participants.find((p: Msg) => p.id === participantId).ceiling).toEqual(["view", "chat"]);
   });
 });
+
+describe("SAS mismatches (review H1 interpretation)", () => {
+  it("a guest is removed after the second mismatch; sas_reset is never counted as a mismatch", async () => {
+    const { tech: bob, sessionId, epWs } = await base();
+    const carol = await TestTech.login(w, "carol");
+    const g = await addGuest(bob, carol, sessionId, ["chat"]);
+    epWs.send({ type: "consent", participantId: g.participantId, granted: ["chat"] });
+    const carolWs = await carol.connectOk(sessionId);
+    await carolWs.waitFor((m) => m.session?.participants.some((p: Msg) => p.id === g.participantId && p.state === "active"));
+
+    epWs.send({ type: "sas_result", participantId: g.participantId, matched: true });
+    await carolWs.waitFor((m) => m.session?.participants.some((p: Msg) => p.id === g.participantId && p.sasConfirmed));
+    epWs.send({ type: "sas_reset", participantId: g.participantId });
+    await carolWs.waitFor((m) => m.session?.participants.some((p: Msg) => p.id === g.participantId && !p.sasConfirmed));
+    expect(w.h.audit.types()).not.toContain("sas_mismatch");
+
+    epWs.send({ type: "sas_result", participantId: g.participantId, matched: false });
+    await carolWs.waitFor((m) => m.session?.participants.some((p: Msg) => p.id === g.participantId && p.state === "active" && !p.sasConfirmed));
+    epWs.send({ type: "sas_result", participantId: g.participantId, matched: false });
+    const gone = await epWs.waitFor((m) => m.type === "participant_gone" && m.participantId === g.participantId);
+    expect(gone.reason).toBe("removed");
+    expect(w.h.audit.types().filter((t) => t === "sas_mismatch")).toHaveLength(2);
+    expect(w.h.audit.records.find((r) => r.event.type === "participant_removed")?.event.detail?.by).toBe("sas_mismatch");
+    // the owner and the session carry on
+    expect((await bob.get(`/sessions/${sessionId}`)).body.session.status).toBe("connected");
+  });
+
+  it("a session ends when its owner mismatches twice", async () => {
+    const { sessionId, epWs, participantId } = await base();
+    epWs.send({ type: "sas_result", participantId, matched: false });
+    epWs.send({ type: "sas_result", participantId, matched: false });
+    await epWs.waitFor("end");
+    void sessionId;
+  });
+});

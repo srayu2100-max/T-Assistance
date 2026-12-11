@@ -24,6 +24,14 @@ export const LIMITS = {
   maxLiveSessions: 500,
   maxActiveSessionsPerUser: 5,
   maxParticipants: 4,
+  /** Total participant entries a session may ever hold (live and gone), equal to the SessionSchema cap. */
+  maxParticipantEntries: 16,
+  /** Ended sessions kept for the 24 h read-back window; the oldest are evicted beyond this. */
+  maxRetainedEndedSessions: 5000,
+  /** Sessions one technician may create per minute. */
+  sessionCreatesPerMinute: 10,
+  /** SAS mismatches for one participant before the participant is removed. */
+  sasMismatchesBeforeRemoval: 2,
   maxPendingInvitations: 3,
   invitationTtlSeconds: 15 * 60,
   codeDigits: 9,
@@ -81,4 +89,6 @@ export const LIMITS = {
 } as const;
 
 export const SAS_DOMAIN = "tassist-sas-v1\n";
+/** Domain separator for the commit-before-reveal hash over the endpoint's DTLS fingerprint. */
+export const SAS_COMMIT_DOMAIN = "tassist-sas-commit-v1\n";
 export const HELLO_PROOF_DOMAIN = "tassist-hello-v1\n";

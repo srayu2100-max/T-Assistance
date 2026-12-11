@@ -92,15 +92,14 @@ function showRequest(req: ApprovalRequest): void {
   prompts.append(box);
 }
 
-function showSas(participantId: string, name: string, sas: string): void {
+function showSas(participantId: string, name: string): void {
   const box = el("div", { class: "card" });
-  box.append(el("h2", {}, "Check the security code"), el("div", { class: "sas", textContent: sas }));
-  box.append(el("p", {}, `Ask ${name} to read their code to you (phone or in person). Is it exactly the same?`));
-  const yes = el("button", { type: "button", class: "primary", textContent: "Yes, it matches" });
-  const no = el("button", { type: "button", textContent: "No, it is different" });
-  yes.onclick = () => (ep.confirmSas(participantId, true), box.remove());
-  no.onclick = () => (ep.confirmSas(participantId, false), box.remove());
-  box.append(el("div", {}, yes, " ", no));
+  box.append(el("h2", {}, "Security check"));
+  box.append(el("p", {}, `Ask ${name} to read out the 6-digit code shown on their screen (phone or in person). Type exactly what you hear. Do not type a code that anyone sends you in writing.`));
+  const input = el("input", { type: "text", inputMode: "numeric", autocomplete: "off", maxLength: 7, ariaLabel: "Security code" });
+  const ok = el("button", { type: "button", class: "primary", textContent: "Check" });
+  ok.onclick = () => (ep.confirmSas(participantId, (input as HTMLInputElement).value), box.remove());
+  box.append(el("div", {}, input, " ", ok));
   prompts.append(box);
 }
 
@@ -113,7 +112,7 @@ ep.on((e) => {
       showRequest(e.request);
       break;
     case "sas":
-      showSas(e.participantId, e.name, e.sas);
+      showSas(e.participantId, e.name);
       break;
     case "chat":
       chatLog.append(el("div", {}, `${e.name}: ${e.text}`));

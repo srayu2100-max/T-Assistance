@@ -103,13 +103,18 @@ describe("TerminalUi", () => {
     ui.close();
   });
 
-  it("shows the SAS and treats anything but yes as no", async () => {
+  it("asks the employee to type the code, never shows one, and treats an empty answer as none", async () => {
     const { ui, input, text } = make();
-    const p = ui.confirmSas("Alice", "259 901");
+    const p = ui.enterSas("Alice");
     await tick();
-    input.write("maybe\n");
-    expect(await p).toBe(false);
-    expect(text()).toContain("259 901");
+    input.write("259 901\n");
+    expect(await p).toBe("259 901");
+    expect(text()).toMatch(/type exactly what you hear/);
+    expect(text()).not.toMatch(/\d{3} \d{3}\b.*\n.*Ask the technician/);
+    const q = ui.enterSas("Alice");
+    await tick();
+    input.write("\n");
+    expect(await q).toBeNull();
     ui.close();
   });
 

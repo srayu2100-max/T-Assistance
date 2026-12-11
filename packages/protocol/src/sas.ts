@@ -1,4 +1,5 @@
-import { SAS_DOMAIN } from "./limits.js";
+import { sha256Hex, toHex } from "./hash.js";
+import { SAS_COMMIT_DOMAIN, SAS_DOMAIN } from "./limits.js";
 
 /**
  * Normalise a DTLS fingerprint to upper-case hex bytes joined by colons.
@@ -46,4 +47,33 @@ export async function computeSas(fpA: string, fpB: string): Promise<string> {
 /** "482913" -> "482 913" */
 export function formatSas(sas: string): string {
   return sas.length === 6 ? `${sas.slice(0, 3)} ${sas.slice(3)}` : sas;
+}
+
+/**
+ * Commit-before-reveal (ZRTP style). The endpoint fixes its DTLS certificate first and sends
+ * `commitment = SHA-256(domain + fingerprint + "\n" + nonce)` through signaling BEFORE the technician
+ * creates an offer. The nonce is revealed with the answer, and the technician refuses an answer whose
+ * fingerprint and nonce do not hash to the commitment. A relay that wants the two SAS values to match
+ * must therefore pick its certificate toward the technician before it can see the technician's
+ * fingerprint, and its certificate toward the endpoint before it can see the endpoint's.
+ */
+export function newSasNonce(): string {
+  return toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export async function computeSasCommitment(fingerprint: string, nonce: string): Promise<string> {
+  const fp = normalizeFingerprint(fingerprint);
+  if (!fp) throw new Error("invalid DTLS fingerprint");
+  if (!/^[0-9a-f]{32}$/.test(nonce)) throw new Error("invalid SAS nonce");
+  return sha256Hex(SAS_COMMIT_DOMAIN + fp + "\n" + nonce);
+}
+
+export async function verifySasCommitment(commitment: string, fingerprint: string, nonce: string): Promise<boolean> {
+  try {
+    const expected = await computeSasCommitment(fingerprint, nonce);
+    // Public values: a plain comparison is fine, but keep it length-checked.
+    return expected.length === commitment.length && expected === commitment;
+  } catch {
+    return false;
+  }
 }

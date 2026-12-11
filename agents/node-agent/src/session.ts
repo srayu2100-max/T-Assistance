@@ -4,7 +4,8 @@ import WebSocket from "ws";
 import {
   HELLO_PROOF_DOMAIN,
   LIMITS,
-  formatSas,
+  computeSasCommitment,
+  newSasNonce,
   parseJsonText,
   parseServerToClient,
   sanitizeForDisplay,
@@ -23,6 +24,7 @@ import {
 } from "@t-assistance/protocol";
 import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
 import { signalUrl, type AgentConfig } from "./config.js";
+import { createDtlsIdentity, type DtlsIdentity, type DtlsIdentityFactory } from "./dtls.js";
 import type { LocalLog } from "./locallog.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
 import { ShellRunner } from "./ops/shell.js";
@@ -56,6 +58,8 @@ export interface AgentSessionOptions {
   osUser?: string;
   shell?: ShellRunner;
   collect?: () => Promise<SystemInfo>;
+  /** Creates the DTLS certificate committed to before an offer. Defaults to a fresh self-signed P-256 certificate. */
+  dtlsIdentity?: DtlsIdentityFactory;
   /** Directories whose files are never offered to a pull (config, logs). */
   extraForbiddenDirs?: string[];
 }
@@ -109,6 +113,9 @@ export class AgentSession {
   private readonly peers = new Map<string, Peer>();
   private readonly asking = new Set<string>();
   private readonly lastCaps = new Map<string, string>();
+  /** Per participant: the certificate and nonce behind the commitment we sent; used once, by the next offer. */
+  private readonly commits = new Map<string, { identity: DtlsIdentity; nonce: string }>();
+  private readonly sasFailures = new Map<string, number>();
   private readonly pendingOps = new Map<string, { resolve(r: { ok: true } | { ok: false; code: ErrorCode }): void; timer: NodeJS.Timeout }>();
   private uiQueue: Promise<unknown> = Promise.resolve();
   private offerChain: Promise<unknown> = Promise.resolve();
@@ -294,6 +301,9 @@ export class AgentSession {
       case "consent_request":
         if (this.policy.has(m.participantId)) this.askParticipant(m.participantId, m.requested, true);
         return;
+      case "commit_request":
+        this.offerChain = this.offerChain.then(() => this.onCommitRequest(m.from)).catch(() => undefined);
+        return;
       case "offer":
         this.offerChain = this.offerChain.then(() => this.onOffer(m.from, m.sdp)).catch(() => undefined);
         return;
@@ -322,6 +332,7 @@ export class AgentSession {
         this.sendSignal({ type: "pong" });
         return;
       case "answer":
+      case "commit":
         return;
     }
   }
@@ -417,6 +428,8 @@ export class AgentSession {
     this.peers.delete(pid);
     peer?.close();
     this.lastCaps.delete(pid);
+    this.commits.delete(pid);
+    this.sasFailures.delete(pid);
     this.o.log.append({ type: "participant_gone", sessionId: this.sessionId, participantId: pid, detail: { reason } });
     const name = this.known.get(pid)?.name;
     if (name) this.o.ui.notify({ kind: "info", text: `${name} is no longer connected (${reason}).` });
@@ -471,40 +484,70 @@ export class AgentSession {
   }
 
   // =============================================================== peers
+  /** Step 1 of commit-before-reveal: fix a certificate and commit to its fingerprint before any offer exists. */
+  private async onCommitRequest(pid: string): Promise<void> {
+    if (this.ended) return;
+    if (!this.policy.has(pid) || this.policy.consentOf(pid).length === 0) {
+      this.o.log.append({ type: "commit_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "no local consent" } });
+      return;
+    }
+    const identity = await (this.o.dtlsIdentity ?? createDtlsIdentity)();
+    const nonce = newSasNonce();
+    const commitment = await computeSasCommitment(identity.fingerprint, nonce);
+    if (this.ended || !this.policy.has(pid)) return;
+    this.commits.set(pid, { identity, nonce });
+    this.sendSignal({ type: "commit", to: pid, commitment });
+  }
+
   private async onOffer(pid: string, sdp: string): Promise<void> {
     if (this.ended) return;
     if (!this.policy.has(pid) || this.policy.consentOf(pid).length === 0) {
       this.o.log.append({ type: "offer_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "no local consent" } });
       return;
     }
+    // An offer without a prior commitment is never answered: it could be part of a fingerprint-matching attack.
+    const commit = this.commits.get(pid);
+    this.commits.delete(pid);
+    if (!commit) {
+      this.o.log.append({ type: "offer_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "no commitment" } });
+      return;
+    }
     const old = this.peers.get(pid);
     if (old) {
-      this.peers.delete(pid);
+      this.peers.delete(old.participantId);
       old.close();
+      this.sendSignal({ type: "sas_reset", participantId: pid });
     }
     this.policy.setSas(pid, false);
     await this.refreshIce();
-    const peer = new Peer(pid, this.o.rtc, this.iceServers, {
-      onIce: (p, candidate) => void this.sendSignal({ type: "ice", to: p, candidate }),
-      onCtlOpen: (pr) => this.onCtlOpen(pr),
-      onCtlMessage: (pr, data) => {
-        if (this.peers.get(pr.participantId) === pr) this.requests.handle(pr.participantId, data);
+    const peer = new Peer(
+      pid,
+      this.o.rtc,
+      this.iceServers,
+      {
+        onIce: (p, candidate) => void this.sendSignal({ type: "ice", to: p, candidate }),
+        onCtlOpen: (pr) => this.onCtlOpen(pr),
+        onCtlMessage: (pr, data) => {
+          if (this.peers.get(pr.participantId) === pr) this.requests.handle(pr.participantId, data);
+        },
+        onFileChannel: (pr, ch) => {
+          if (this.peers.get(pr.participantId) === pr) this.requests.onFileChannel(pr.participantId, ch);
+          else ch.close();
+        },
+        onClosed: (pr) => {
+          if (this.ended) return;
+          if (this.peers.get(pr.participantId) === pr) {
+            this.peers.delete(pr.participantId);
+            void this.requests.abortFor(pr.participantId);
+            this.policy.setSas(pr.participantId, false);
+            // A closed connection is not a mismatch: tell the server the SAS no longer holds.
+            this.sendSignal({ type: "sas_reset", participantId: pr.participantId });
+            this.banner();
+          }
+        },
       },
-      onFileChannel: (pr, ch) => {
-        if (this.peers.get(pr.participantId) === pr) this.requests.onFileChannel(pr.participantId, ch);
-        else ch.close();
-      },
-      onClosed: (pr) => {
-        if (this.ended) return;
-        if (this.peers.get(pr.participantId) === pr) {
-          this.peers.delete(pr.participantId);
-          void this.requests.abortFor(pr.participantId);
-          this.policy.setSas(pr.participantId, false);
-          this.sendSignal({ type: "sas_result", participantId: pr.participantId, matched: false });
-          this.banner();
-        }
-      },
-    });
+      commit.identity,
+    );
     this.peers.set(pid, peer);
     let answer: { answerSdp: string; sas: string };
     try {
@@ -516,24 +559,35 @@ export class AgentSession {
       return;
     }
     if (this.ended || this.peers.get(pid) !== peer) return;
-    this.sendSignal({ type: "answer", to: pid, sdp: answer.answerSdp });
+    this.sendSignal({ type: "answer", to: pid, sdp: answer.answerSdp, nonce: commit.nonce });
     this.confirmSas(pid, peer, answer.sas);
   }
 
+  /** The employee types the code the technician reads out; a displayed code answered with "y" would be too easy to wave through. */
   private confirmSas(pid: string, peer: Peer, sas: string): void {
     const name = this.known.get(pid)?.name ?? "the technician";
     void this.enqueueUi(async () => {
       if (this.ended || peer.isClosed || this.peers.get(pid) !== peer) return;
-      const ok = await this.o.ui.confirmSas(name, formatSas(sas));
+      const typed = await this.o.ui.enterSas(name);
       if (this.ended || peer.isClosed || this.peers.get(pid) !== peer) return;
+      const ok = typed !== null && typed.replace(/\D/g, "") === sas;
       this.policy.setSas(pid, ok);
       this.sendSignal({ type: "sas_result", participantId: pid, matched: ok });
       this.o.log.append({ type: ok ? "sas_confirmed" : "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: ok ? "success" : "failure" });
       if (!ok) {
-        this.o.ui.notify({ kind: "warning", text: `The security code did not match for ${name}. The connection was closed. Someone may be intercepting it; tell IT.` });
+        const n = (this.sasFailures.get(pid) ?? 0) + 1;
+        this.sasFailures.set(pid, n);
+        const remove = n >= LIMITS.sasMismatchesBeforeRemoval;
+        this.o.ui.notify({
+          kind: "warning",
+          text: remove
+            ? `The security code did not match for ${name} again. They have been removed from this session. Someone may be intercepting the connection; tell IT.`
+            : `The security code did not match for ${name}. The connection was closed. Someone may be intercepting it; tell IT.`,
+        });
         this.peers.delete(pid);
         await this.requests.abortFor(pid);
         peer.close();
+        if (remove) await this.cleanupParticipant(pid, "sas_mismatch");
       }
       this.refreshPeers();
       this.banner();

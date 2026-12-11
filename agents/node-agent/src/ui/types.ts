@@ -43,8 +43,12 @@ export interface EmployeeUi {
   /** Ask the employee for the join code IT gave them (never taken from argv or the environment). */
   askCode(): Promise<string>;
   askParticipant(prompt: ParticipantPrompt): Promise<ParticipantDecision>;
-  /** Show the SAS and ask whether the technician reads out the same digits. */
-  confirmSas(participantName: string, sasFormatted: string): Promise<boolean>;
+  /**
+   * The technician's console shows a 6-digit security code and the technician reads it out. The employee TYPES
+   * what they heard (the agent never displays its own value, so a code cannot be waved through with "y").
+   * Resolves to the typed text, or null if nothing was entered.
+   */
+  enterSas(participantName: string): Promise<string | null>;
   approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean>;
   approveCommand(req: { participantName: string; shell: ShellKind; command: string }): Promise<boolean>;
   notify(notice: UiNotice): void;

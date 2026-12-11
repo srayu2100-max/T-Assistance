@@ -1,5 +1,6 @@
 import { LIMITS, computeSas, extractFingerprint, type IceCandidateInit } from "@t-assistance/protocol";
 import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
+import type { DtlsIdentity } from "./dtls.js";
 
 export interface PeerHandlers {
   onIce(participantId: string, candidate: IceCandidateInit): void;
@@ -30,6 +31,8 @@ export class Peer {
     private readonly rtc: PeerConnectionCtor,
     private readonly iceServers: RTCIceServer[],
     private readonly handlers: PeerHandlers,
+    /** The certificate committed to before the offer arrived; the answer must carry exactly its fingerprint. */
+    private readonly identity?: DtlsIdentity,
   ) {}
 
   get isClosed(): boolean {
@@ -44,7 +47,7 @@ export class Peer {
     const remoteFp = extractFingerprint(offerSdp);
     if (!remoteFp) throw new Error("offer has no usable DTLS fingerprint");
     this.remoteFingerprint = remoteFp;
-    const pc = new this.rtc({ iceServers: this.iceServers });
+    const pc = new this.rtc({ iceServers: this.iceServers, ...(this.identity?.rtcConfig ?? {}) } as RTCConfiguration);
     this.pc = pc;
     pc.onicecandidate = (e) => {
       if (e.candidate && !this.closed) {
@@ -63,6 +66,7 @@ export class Peer {
     const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? "";
     const localFp = extractFingerprint(answerSdp);
     if (!localFp) throw new Error("answer has no usable DTLS fingerprint");
+    if (this.identity && localFp !== this.identity.fingerprint) throw new Error("answer fingerprint differs from the committed one");
     this.localFingerprint = localFp;
     this.sas = await computeSas(localFp, remoteFp);
     return { answerSdp, sas: this.sas };
@@ -93,6 +97,16 @@ export class Peer {
     if (ch.label.startsWith("file:") && this.fileChannels < LIMITS.transfersPerAgent * 2) {
       this.fileChannels++;
       ch.binaryType = "arraybuffer";
+      // The cap is on channels open at once; concurrency per agent is bounded by TransferLimiter.
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          this.fileChannels--;
+        }
+      };
+      ch.addEventListener("close", release);
+      ch.addEventListener("error", release);
       this.handlers.onFileChannel(this, ch);
       return;
     }

@@ -126,6 +126,7 @@ export type ErrorCode =
   | "not_granted"
   | "not_authorized_by_server"
   | "sas_required"
+  | "sas_commitment_failed"
   | "busy"
   | "too_large"
   | "timeout"
@@ -258,12 +259,18 @@ export type ClientToServer =
   /** technician only */
   | { type: "offer"; to: "endpoint"; sdp: string }
   /** endpoint only, to = participantId */
-  | { type: "answer"; to: string; sdp: string }
+  /** technician only: ask the endpoint for a fresh DTLS commitment before creating an offer */
+  | { type: "commit_request"; to: "endpoint" }
+  /** endpoint only: SHA-256 commitment to its DTLS fingerprint + nonce (see sas.ts) */
+  | { type: "commit"; to: string; commitment: string }
+  | { type: "answer"; to: string; sdp: string; nonce: string }
   /** to = participantId or "endpoint" */
   | { type: "ice"; to: string; candidate: IceCandidateInit }
   | ConsentDecision
   /** endpoint only */
   | { type: "sas_result"; participantId: string; matched: boolean }
+  /** endpoint only: the peer closed or was replaced; the SAS no longer holds (not a mismatch) */
+  | { type: "sas_reset"; participantId: string }
   | OpAuthorize
   | OpResult
   /** endpoint: employee ended */
@@ -287,7 +294,9 @@ export type ServerToClient =
   | { type: "consent_request"; participantId: string; requested: Capability[] }
   /** to endpoint, from = participantId */
   | { type: "offer"; from: string; sdp: string }
-  | { type: "answer"; from: "endpoint"; sdp: string }
+  | { type: "commit_request"; from: string }
+  | { type: "commit"; from: "endpoint"; commitment: string }
+  | { type: "answer"; from: "endpoint"; sdp: string; nonce: string }
   | { type: "ice"; from: string; candidate: IceCandidateInit }
   | { type: "op_authorized"; opId: string; ok: boolean; reason?: ErrorCode }
   | { type: "participant_gone"; participantId: string; reason: "left" | "removed" | "rejected" }

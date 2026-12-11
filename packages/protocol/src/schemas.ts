@@ -27,6 +27,7 @@ const iso = () => z.string().max(40);
 const nonNegInt = () => z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const finite = () => z.number().finite();
 const sha256 = () => z.string().regex(/^[0-9a-f]{64}$/);
+const sasNonce = () => z.string().regex(/^[0-9a-f]{32}$/);
 
 export const CapabilitySchema = z.enum(["view", "chat", "sysinfo", "shell", "files_push", "files_pull"]);
 export const CapabilityListSchema = z.array(CapabilitySchema).max(6);
@@ -43,6 +44,7 @@ export const ErrorCodeSchema = z.enum([
   "not_granted",
   "not_authorized_by_server",
   "sas_required",
+  "sas_commitment_failed",
   "busy",
   "too_large",
   "timeout",
@@ -207,10 +209,13 @@ export const ConsentDecisionSchema = so({
 export const ClientToServerSchema: z.ZodType<ClientToServer> = z.discriminatedUnion("type", [
   helloSchema,
   so({ type: z.literal("offer"), to: z.literal("endpoint"), sdp: sdp() }),
-  so({ type: z.literal("answer"), to: id(), sdp: sdp() }),
+  so({ type: z.literal("commit_request"), to: z.literal("endpoint") }),
+  so({ type: z.literal("commit"), to: id(), commitment: sha256() }),
+  so({ type: z.literal("answer"), to: id(), sdp: sdp(), nonce: sasNonce() }),
   so({ type: z.literal("ice"), to: id(), candidate: IceCandidateInitSchema }),
   ConsentDecisionSchema,
   so({ type: z.literal("sas_result"), participantId: id(), matched: z.boolean() }),
+  so({ type: z.literal("sas_reset"), participantId: id() }),
   OpAuthorizeSchema,
   OpResultSchema,
   so({ type: z.literal("end") }),
@@ -233,7 +238,9 @@ export const ServerToClientSchema: z.ZodType<ServerToClient> = z.discriminatedUn
   }),
   so({ type: z.literal("consent_request"), participantId: id(), requested: CapabilityListSchema }),
   so({ type: z.literal("offer"), from: id(), sdp: sdp() }),
-  so({ type: z.literal("answer"), from: z.literal("endpoint"), sdp: sdp() }),
+  so({ type: z.literal("commit_request"), from: id() }),
+  so({ type: z.literal("commit"), from: z.literal("endpoint"), commitment: sha256() }),
+  so({ type: z.literal("answer"), from: z.literal("endpoint"), sdp: sdp(), nonce: sasNonce() }),
   so({ type: z.literal("ice"), from: id(), candidate: IceCandidateInitSchema }),
   so({ type: z.literal("op_authorized"), opId: id(), ok: z.boolean(), reason: ErrorCodeSchema.optional() }),
   so({

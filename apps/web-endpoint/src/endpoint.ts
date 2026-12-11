@@ -1,8 +1,9 @@
 import {
   LIMITS,
   computeSas,
+  computeSasCommitment,
   extractFingerprint,
-  formatSas,
+  newSasNonce,
   parseCtlRequest,
   parseJsonText,
   parseServerToClient,
@@ -16,6 +17,7 @@ import {
   type ServerToClient,
   type VerifiedTechnician,
 } from "@t-assistance/protocol";
+import { createBrowserDtlsIdentity, type DtlsIdentity } from "./dtls.js";
 import { generateDeviceKey, signHello, type DeviceKey } from "./crypto.js";
 import { ConsentModel, bannerText, buildJoinRequest, webCapabilities } from "./model.js";
 
@@ -26,6 +28,8 @@ export interface EndpointDeps {
   WebSocketCtor: typeof WebSocket;
   RTCPeerConnection: new (config?: RTCConfiguration) => RTCPeerConnection;
   signalLossMs?: number;
+  /** Creates the certificate committed to before an offer (tests inject a Node implementation). */
+  createDtlsIdentity?: () => Promise<DtlsIdentity>;
 }
 
 export interface ApprovalRequest {
@@ -37,7 +41,8 @@ export interface ApprovalRequest {
 export type EndpointEvent =
   | { type: "change" }
   | { type: "request"; request: ApprovalRequest }
-  | { type: "sas"; participantId: string; name: string; sas: string }
+  /** Ask the employee to TYPE the code the technician reads out. The code itself is never shown here. */
+  | { type: "sas"; participantId: string; name: string }
   | { type: "chat"; from: "technician" | "me"; name: string; text: string }
   | { type: "notice"; text: string; level: "info" | "warning" }
   | { type: "ended"; reason: string };
@@ -48,6 +53,8 @@ interface Peer {
   pc: RTCPeerConnection;
   ctl?: RTCDataChannel;
   video?: RTCRtpTransceiver;
+  /** Digits the employee has to type. */
+  sas?: string;
 }
 
 function clean(t: VerifiedTechnician): VerifiedTechnician {
@@ -81,6 +88,8 @@ export class WebEndpoint {
   private readonly pendingOps = new Map<string, (r: { ok: boolean; reason?: ErrorCode }) => void>();
   private readonly handlers = new Set<(e: EndpointEvent) => void>();
   private offerChain: Promise<unknown> = Promise.resolve();
+  private readonly commits = new Map<string, { identity: DtlsIdentity; nonce: string }>();
+  private readonly sasFailures = new Map<string, number>();
   technician?: VerifiedTechnician;
   requested: Capability[] = [];
 
@@ -218,6 +227,9 @@ export class WebEndpoint {
         if (t) this.emit({ type: "request", request: { participantId: m.participantId, technician: t, requested: webCapabilities(m.requested) } });
         return;
       }
+      case "commit_request":
+        this.offerChain = this.offerChain.then(() => this.onCommitRequest(m.from)).catch(() => undefined);
+        return;
       case "offer":
         this.offerChain = this.offerChain.then(() => this.onOffer(m.from, m.sdp)).catch(() => undefined);
         return;
@@ -293,6 +305,8 @@ export class WebEndpoint {
 
   private drop(pid: string): void {
     this.model.remove(pid);
+    this.commits.delete(pid);
+    this.sasFailures.delete(pid);
     const p = this.peers.get(pid);
     this.peers.delete(pid);
     try {
@@ -308,12 +322,26 @@ export class WebEndpoint {
   }
 
   // -------------------------------------------------------------------- peers
+  /** Commit to our certificate fingerprint before the technician creates an offer (see protocol/sas.ts). */
+  private async onCommitRequest(pid: string): Promise<void> {
+    if (this.model.grantedTo(pid).length === 0) return;
+    const identity = await (this.d.createDtlsIdentity ?? createBrowserDtlsIdentity)();
+    const nonce = newSasNonce();
+    const commitment = await computeSasCommitment(identity.fingerprint, nonce);
+    if (this.ended || this.model.grantedTo(pid).length === 0) return;
+    this.commits.set(pid, { identity, nonce });
+    this.send({ type: "commit", to: pid, commitment });
+  }
+
   private async onOffer(pid: string, sdp: string): Promise<void> {
     if (this.model.grantedTo(pid).length === 0) return; // nothing is shown before the employee approved
     const remoteFp = extractFingerprint(sdp);
     if (!remoteFp) return;
+    const commit = this.commits.get(pid);
+    this.commits.delete(pid);
+    if (!commit) return; // an offer without a prior commitment is never answered
     this.peers.get(pid)?.pc.close();
-    const pc = new this.d.RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new this.d.RTCPeerConnection({ iceServers: this.iceServers, ...commit.identity.rtcConfig });
     const peer: Peer = { pc };
     this.peers.set(pid, peer);
     pc.onicecandidate = (e) => {
@@ -337,27 +365,40 @@ export class WebEndpoint {
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? "";
-    this.send({ type: "answer", to: pid, sdp: answerSdp });
     const localFp = extractFingerprint(answerSdp);
-    if (localFp) {
-      const sas = await computeSas(localFp, remoteFp);
-      this.emit({ type: "sas", participantId: pid, name: this.names.get(pid)?.displayName ?? "the technician", sas: formatSas(sas) });
+    if (localFp !== commit.identity.fingerprint) {
+      peer.pc.close();
+      this.peers.delete(pid);
+      return;
     }
+    this.send({ type: "answer", to: pid, sdp: answerSdp, nonce: commit.nonce });
+    peer.sas = await computeSas(localFp, remoteFp);
+    this.emit({ type: "sas", participantId: pid, name: this.names.get(pid)?.displayName ?? "the technician" });
   }
 
   private effective(pid: string): Capability[] {
     return this.model.grantedTo(pid).filter((c) => c !== "view" || this.model.mayView(pid));
   }
 
-  /** The employee compared the codes. */
-  confirmSas(participantId: string, matched: boolean): void {
+  /** The employee typed the code the technician read out. Anything but an exact match closes the connection. */
+  confirmSas(participantId: string, typed: string): boolean {
+    const peer = this.peers.get(participantId);
+    const matched = !!peer?.sas && typed.replace(/\D/g, "") === peer.sas;
     this.send({ type: "sas_result", participantId, matched });
     if (!matched) {
-      this.peers.get(participantId)?.pc.close();
+      const n = (this.sasFailures.get(participantId) ?? 0) + 1;
+      this.sasFailures.set(participantId, n);
+      peer?.pc.close();
       this.peers.delete(participantId);
-      this.emit({ type: "notice", level: "warning", text: "The security codes did not match. The connection was closed. Tell IT." });
+      this.emit({
+        type: "notice",
+        level: "warning",
+        text: n >= LIMITS.sasMismatchesBeforeRemoval ? "The security code did not match again. This technician was removed. Tell IT." : "The security code did not match. The connection was closed. Tell IT.",
+      });
+      if (n >= LIMITS.sasMismatchesBeforeRemoval) this.drop(participantId);
     }
     this.emit({ type: "change" });
+    return matched;
   }
 
   /** A grant changed after the peer exists (extra approval): attach or detach the track and tell the technician. */

@@ -165,11 +165,13 @@ export class TerminalUi implements EmployeeUi {
     return { granted: granted.length > 0 ? granted : null, askEachCommand: askEach };
   }
 
-  async confirmSas(name: string, sas: string): Promise<boolean> {
+  async enterSas(name: string): Promise<string | null> {
     this.write("");
-    this.write(`  Security code for ${this.s(name)}:   ${sas}`);
-    this.write("  Ask the technician to read THEIR code aloud (on the phone or in person).");
-    return this.yesNo("  Is it exactly the same?");
+    this.write(`  Security check for ${this.s(name)}.`);
+    this.write("  Ask the technician to read out the 6-digit code shown on THEIR screen (by phone or in person),");
+    this.write("  then type exactly what you hear. Do not type a code that anyone sends you in writing.");
+    const a = (await this.ask("  Security code:")).trim();
+    return a === "" ? null : a;
   }
 
   async approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean> {

@@ -6,6 +6,7 @@ import {
   parseCtlEvent,
   parseJsonText,
   sha256Hex,
+  verifySasCommitment,
   type Capability,
   type CtlEvent,
   type CtlRequest,
@@ -20,12 +21,14 @@ export type PeerConnectionCtor = new (config?: RTCConfiguration) => RTCPeerConne
 
 /** Messages the technician side sends over signaling; the caller adds nothing else. */
 export type OutgoingSignal =
+  | { type: "commit_request"; to: "endpoint" }
   | { type: "offer"; to: "endpoint"; sdp: string }
   | { type: "ice"; to: "endpoint"; candidate: IceCandidateInit };
 
 /** Messages from signaling that AgentClient consumes. */
 export type IncomingSignal =
-  | { type: "answer"; from: "endpoint"; sdp: string }
+  | { type: "commit"; from: "endpoint"; commitment: string }
+  | { type: "answer"; from: "endpoint"; sdp: string; nonce: string }
   | { type: "ice"; from: "endpoint"; candidate: IceCandidateInit };
 
 export interface AgentClientOptions {
@@ -111,8 +114,12 @@ export class AgentClient {
   private readonly queuedIce: IceCandidateInit[] = [];
   private remoteSet = false;
   private closed = false;
+  private started = false;
   private localFp: string | null = null;
   private helloWaiter?: { resolve(): void; reject(e: unknown): void };
+  /** The endpoint's hash commitment to its DTLS fingerprint, received before the offer is created. */
+  private commitment: string | null = null;
+  private commitWaiter?: (c: string) => void;
   private readonly newId: () => string;
 
   hello?: CtlHello;
@@ -169,7 +176,17 @@ export class AgentClient {
   // --------------------------------------------------------- connection
   /** Creates the peer connection and the ctl channel, sends the offer, resolves when the agent's hello arrives. */
   async connect(timeoutMs = 30_000): Promise<CtlHello> {
-    if (this.pc) throw new Error("already connected");
+    if (this.pc || this.started) throw new Error("already connected");
+    this.started = true;
+    // Commit-before-reveal: no offer exists until the endpoint has committed to its DTLS fingerprint.
+    // A relay therefore cannot tailor its certificate toward us to the fingerprint we are about to use.
+    const committed = new Promise<string>((resolve, reject) => {
+      const t = setTimeout(() => reject(new AgentError("timeout", "The employee's computer did not answer")), timeoutMs);
+      this.commitWaiter = (c) => (clearTimeout(t), resolve(c));
+    });
+    this.opts.sendSignal({ type: "commit_request", to: "endpoint" });
+    this.commitment = await committed;
+    if (this.closed) throw new AgentError("session_ended", "Closed");
     const pc = new this.opts.RTCPeerConnection({ iceServers: this.opts.iceServers ?? [] });
     this.pc = pc;
     pc.onicecandidate = (e) => {
@@ -219,10 +236,25 @@ export class AgentClient {
   /** Feed `answer` and `ice` messages from the signaling socket here. */
   async handleSignal(msg: IncomingSignal): Promise<void> {
     const pc = this.pc;
+    if (msg.type === "commit") {
+      if (this.commitment === null && this.commitWaiter) {
+        const w = this.commitWaiter;
+        this.commitWaiter = undefined;
+        w(msg.commitment);
+      }
+      return;
+    }
     if (!pc || this.closed) return;
     if (msg.type === "answer") {
       const remoteFp = extractFingerprint(msg.sdp);
       if (!remoteFp || !this.localFp) throw new AgentError("bad_request", "Answer has no usable DTLS fingerprint");
+      if (this.remoteSet) return; // one answer per connection
+      if (!this.commitment || !(await verifySasCommitment(this.commitment, remoteFp, msg.nonce))) {
+        // The certificate in the answer is not the one the employee's computer committed to: someone
+        // on the path swapped it. Refuse before any DTLS handshake can succeed.
+        this.fail("sas_commitment_failed", "The answer does not match the employee computer's commitment; the connection was refused");
+        return;
+      }
       await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
       this.remoteSet = true;
       this.sas = await computeSas(this.localFp, remoteFp);

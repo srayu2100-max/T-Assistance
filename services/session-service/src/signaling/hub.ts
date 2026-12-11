@@ -392,6 +392,7 @@ export class SignalingHub {
     const rec = this.manager.peek(sid);
     const p = rec?.session.participants.find((x) => x.id === conn.participantId);
     switch (msg.type) {
+      case "commit_request":
       case "offer":
       case "ice": {
         if (!rec || !p || rec.session.status !== "connected" || p.state !== "active" || p.consent.length === 0) {
@@ -400,6 +401,10 @@ export class SignalingHub {
         }
         const ep = this.endpointConn.get(sid);
         if (!ep) return this.sendError(conn, "conflict", "The employee's device is not connected");
+        if (msg.type === "commit_request") {
+          this.send(ep, { type: "commit_request", from: p.id });
+          return;
+        }
         if (msg.type === "offer") {
           if (!extractFingerprint(msg.sdp)) return this.invalid(conn, "offer needs exactly one sha-256 DTLS fingerprint");
           conn.iceCounts.clear();
@@ -428,14 +433,19 @@ export class SignalingHub {
     const sid = conn.sessionId!;
     const rec = this.manager.peek(sid);
     switch (msg.type) {
+      case "commit":
       case "answer":
       case "ice": {
         const p = rec?.session.participants.find((x) => x.id === msg.to);
         const tc = this.techConns.get(sid)?.get(msg.to);
         if (!rec || !p || p.state !== "active" || !tc) return this.sendError(conn, "forbidden", "No such active participant");
+        if (msg.type === "commit") {
+          this.send(tc, { type: "commit", from: "endpoint", commitment: msg.commitment });
+          return;
+        }
         if (msg.type === "answer") {
           conn.iceCounts.delete(`down:${p.id}`);
-          this.send(tc, { type: "answer", from: "endpoint", sdp: msg.sdp });
+          this.send(tc, { type: "answer", from: "endpoint", sdp: msg.sdp, nonce: msg.nonce });
           return;
         }
         if (!this.countIce(conn, `down:${p.id}`)) return this.sendError(conn, "rate_limited", "Too many ICE candidates");
@@ -451,6 +461,10 @@ export class SignalingHub {
       }
       case "sas_result": {
         if (!(await this.manager.setSas(sid, msg.participantId, msg.matched))) this.sendError(conn, "bad_request", "Unknown participant");
+        return;
+      }
+      case "sas_reset": {
+        if (!this.manager.resetSas(sid, msg.participantId)) this.sendError(conn, "bad_request", "Unknown participant");
         return;
       }
       case "op_authorize": {

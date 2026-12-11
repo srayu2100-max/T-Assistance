@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { afterEach, describe, expect, it } from "vitest";
-import { LIMITS, type CtlEvent, type CtlRequest } from "@t-assistance/protocol";
+import { LIMITS, computeSasCommitment, newSasNonce, type CtlEvent, type CtlRequest } from "@t-assistance/protocol";
+import { createDtlsIdentity, type DtlsIdentity } from "../../../agents/node-agent/src/dtls.js";
 import { AgentClient, AgentError, type PeerConnectionCtor } from "../src/index.js";
 
 const Ctor = RTCPeerConnection as unknown as PeerConnectionCtor;
@@ -9,7 +10,7 @@ const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 /** A scripted stand-in for the agent: speaks just enough ctl protocol to test the client. */
 class StubAgent {
-  pc = new (Ctor as unknown as new (c?: RTCConfiguration) => RTCPeerConnection)({ iceServers: [] });
+  pc: RTCPeerConnection;
   ctl?: RTCDataChannel;
   requests: CtlRequest[] = [];
   frames: number[] = [];
@@ -21,7 +22,11 @@ class StubAgent {
     this.ctl!.send(JSON.stringify(ev));
   }
 
-  constructor(readonly hello: Extract<CtlEvent, { t: "hello" }>) {
+  constructor(
+    readonly hello: Extract<CtlEvent, { t: "hello" }>,
+    readonly identity: DtlsIdentity,
+  ) {
+    this.pc = new (Ctor as unknown as new (c?: RTCConfiguration) => RTCPeerConnection)({ iceServers: [], ...identity.rtcConfig } as RTCConfiguration);
     this.pc.ondatachannel = (e) => {
       const ch = e.channel;
       ch.binaryType = "arraybuffer";
@@ -56,17 +61,30 @@ const HELLO: Extract<CtlEvent, { t: "hello" }> = {
   maxFileBytes: 100 * 1024 * 1024,
 };
 
-async function pair() {
-  const stub = new StubAgent(HELLO);
-  const client = new AgentClient({
+interface PairOptions {
+  /** Overrides what the stub commits to (a relay that swapped the certificate after the commitment). */
+  commitTo?: (identity: DtlsIdentity, nonce: string) => Promise<string>;
+  nonce?: (real: string) => string;
+}
+
+async function pair(po: PairOptions = {}) {
+  const identity = await createDtlsIdentity();
+  const stub = new StubAgent(HELLO, identity);
+  const nonce = newSasNonce();
+  const client: AgentClient = new AgentClient({
     RTCPeerConnection: Ctor,
     sendSignal: (m) => {
-      if (m.type === "offer") {
+      if (m.type === "commit_request") {
+        void (async () => {
+          const commitment = po.commitTo ? await po.commitTo(identity, nonce) : await computeSasCommitment(identity.fingerprint, nonce);
+          await client.handleSignal({ type: "commit", from: "endpoint", commitment });
+        })();
+      } else if (m.type === "offer") {
         void (async () => {
           await stub.pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
           const ans = await stub.pc.createAnswer();
           await stub.pc.setLocalDescription(ans);
-          await client.handleSignal({ type: "answer", from: "endpoint", sdp: stub.pc.localDescription!.sdp });
+          await client.handleSignal({ type: "answer", from: "endpoint", sdp: stub.pc.localDescription!.sdp, nonce: po.nonce ? po.nonce(nonce) : nonce });
         })();
       } else {
         void stub.pc.addIceCandidate({ candidate: m.candidate.candidate, sdpMid: m.candidate.sdpMid ?? null, sdpMLineIndex: m.candidate.sdpMLineIndex ?? null }).catch(() => undefined);
@@ -94,6 +112,29 @@ describe("AgentClient against a stub agent (real loopback WebRTC)", () => {
     expect(current.client.sas).toMatch(/^\d{6}$/);
     expect(current.client.formattedSas()).toMatch(/^\d{3} \d{3}$/);
     expect(current.client.effective).toContain("shell");
+  });
+
+  it("sends commit_request first and creates no offer until the commitment arrived", async () => {
+    const sent: string[] = [];
+    const client: AgentClient = new AgentClient({ RTCPeerConnection: Ctor, sendSignal: (m) => void sent.push(m.type) });
+    const p = client.connect(400).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(sent).toEqual(["commit_request"]);
+    expect(((await p) as AgentError).code).toBe("timeout");
+    expect(sent).not.toContain("offer");
+    client.close();
+  });
+
+  it("refuses an answer whose certificate is not the one committed to (a relay swapped it)", async () => {
+    // The commitment names another fingerprint, as it would if the server replaced the endpoint's certificate.
+    const other = await createDtlsIdentity();
+    const err = await pair({ commitTo: (_id, nonce) => computeSasCommitment(other.fingerprint, nonce) }).catch((e) => e);
+    expect((err as AgentError).code).toBe("sas_commitment_failed");
+  });
+
+  it("refuses an answer whose revealed nonce is not the committed one", async () => {
+    const err = await pair({ nonce: () => "0".repeat(32) }).catch((e) => e);
+    expect((err as AgentError).code).toBe("sas_commitment_failed");
   });
 
   it("push: sends exactly the file in chunks of at most 16 KiB and reports the agent's save", async () => {

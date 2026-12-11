@@ -44,7 +44,7 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(rig.ui.prompts[0]?.technician.displayName).toBe("Bob (senior technician)");
     expect(rig.ui.prompts[0]?.technician.email).toBe("bob@dev.invalid");
     expect(rig.ui.prompts[0]?.requested).toEqual(["chat", "sysinfo", "shell", "files_push", "files_pull"]);
-    expect(rig.ui.sasShown[0]?.sas).toBe(rig.client.formattedSas());
+    expect(rig.ui.sasPrompts).toEqual(["Bob (senior technician)"]);
     expect(rig.client.formattedSas()).toBe(formatSas(rig.client.sas!));
     expect(rig.client.hello?.shells.length).toBeGreaterThan(0);
 
@@ -179,15 +179,15 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
   });
 
   it("(h) SAS unconfirmed gives sas_required; confirming enables the operation", async () => {
-    let release!: (ok: boolean) => void;
-    const gate = new Promise<boolean>((r) => (release = r));
-    rig = await startRig({ answers: { sas: () => gate }, waitSas: false });
-    await until(() => rig!.ui.sasShown.length === 1, 5000, "SAS shown");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    rig = await startRig({ answers: { sas: async () => (await gate, rig!.client.sas) }, waitSas: false });
+    await until(() => rig!.ui.sasPrompts.length === 1, 5000, "SAS asked");
     expect((await rejects(rig.client.sysinfo())).code).toBe("sas_required");
     expect((await rejects(rig.client.exec("sh", "echo x").done)).code).toBe("sas_required");
     rig.client.chat("hello before SAS"); // chat is not SAS gated
     await until(() => rig!.ui.notices.some((n) => n.kind === "chat"), 3000, "chat");
-    release(true);
+    release();
     await until(() => rig!.agent.policy.sasOf(rig!.participantId), 3000, "SAS ok");
     await until(() => rig!.client.sasConfirmedByAgent, 3000, "caps update");
     expect((await rig.client.sysinfo()).os).toBeDefined();
@@ -195,7 +195,7 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
 
   it("(h) a SAS mismatch closes that peer, warns the employee and is audited", async () => {
     // The employee takes a moment to compare the codes; by then the connection is up.
-    rig = await startRig({ answers: { sas: async () => (await new Promise((r) => setTimeout(r, 800)), false) }, waitSas: false });
+    rig = await startRig({ answers: { sas: async () => (await new Promise((r) => setTimeout(r, 800)), "000000") }, waitSas: false });
     await until(() => !rig!.client.isOpen, 8000, "peer closed");
     await until(() => ofType(rig!, "sas_mismatch").length === 1, 3000, "audit sas_mismatch");
     expect(rig.ui.notices.some((n) => n.kind === "warning" && /did not match/.test(n.text))).toBe(true);

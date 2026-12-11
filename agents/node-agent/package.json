@@ -12,10 +12,12 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@peculiar/x509": "^3.1.0",
     "@t-assistance/protocol": "0.1.0",
     "node-datachannel": "~0.33.7",
-    "ws": "^8.18.0",
-    "tsx": "^4.19.0"
+    "reflect-metadata": "^0.2.2",
+    "tsx": "^4.19.0",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
     "@t-assistance/rtc-client": "0.1.0",

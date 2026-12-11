@@ -23,6 +23,7 @@ const sysinfoOp = (participantId: string, opId = randomUUID()): Msg => ({
 const chatOp = (participantId: string, opId = randomUUID()): Msg => ({
   type: "op_authorize", opId, participantId, capability: "chat", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: 5 },
 });
+const NONCE = "0123456789abcdef0123456789abcdef";
 async function ask(ws: WsClient, msg: Msg): Promise<Msg> {
   ws.send(msg);
   return ws.next((m) => m.type === "op_authorized" && m.opId === msg.opId);
@@ -58,7 +59,7 @@ describe("offer, answer and ICE relay", () => {
     techWs.send({ type: "offer", to: "endpoint", sdp: SDP });
     const off = await epWs.waitFor((m) => m.type === "offer");
     expect(off).toEqual({ type: "offer", from: participantId, sdp: SDP });
-    epWs.send({ type: "answer", to: participantId, sdp: SDP });
+    epWs.send({ type: "answer", to: participantId, sdp: SDP, nonce: NONCE });
     expect((await techWs.waitFor("answer")).from).toBe("endpoint");
     expect(await carolWs.quiet("answer")).toBe(true);
 
@@ -69,6 +70,38 @@ describe("offer, answer and ICE relay", () => {
     epWs.send({ type: "ice", to: carolPid, candidate: { candidate: "candidate:7" } });
     expect((await carolWs.waitFor("ice")).candidate.candidate).toBe("candidate:7");
     expect(await techWs.quiet((m) => m.type === "ice" && m.candidate.candidate === "candidate:7")).toBe(true);
+  });
+
+  it("relays commit_request and commit (commit-before-reveal) only between the endpoint and an approved participant", async () => {
+    w = await startWorld();
+    const { epWs, techWs, participantId } = await connectedSession(w, "bob", ["chat"], ["chat"]);
+    techWs.send({ type: "commit_request", to: "endpoint" });
+    expect(await epWs.waitFor((m) => m.type === "commit_request")).toEqual({ type: "commit_request", from: participantId });
+    const commitment = "ab".repeat(32);
+    epWs.send({ type: "commit", to: participantId, commitment });
+    expect(await techWs.waitFor("commit")).toEqual({ type: "commit", from: "endpoint", commitment });
+    // not from the wrong side, not with a malformed hash, not to a stranger
+    epWs.send({ type: "commit", to: "someone-else", commitment });
+    expect((await epWs.next("error")).code).toBe("forbidden");
+    epWs.send({ type: "commit", to: participantId, commitment: "short" });
+    expect((await epWs.next("error")).code).toBe("bad_request");
+    techWs.send({ type: "commit", to: participantId, commitment } as never);
+    expect((await techWs.next("error")).code).toBe("bad_request");
+    epWs.send({ type: "answer", to: participantId, sdp: SDP } as never);
+    expect((await epWs.next("error")).code).toBe("bad_request");
+  });
+
+  it("does not relay commit_request before the employee approved the participant", async () => {
+    w = await startWorld();
+    const bob = await TestTech.login(w, "bob");
+    const s = await bob.createSession(["chat"]);
+    const ep = new TestEndpoint(w);
+    await ep.join(s.code);
+    const epWs = await ep.connectOk();
+    const techWs = await bob.connectOk(s.sessionId);
+    techWs.send({ type: "commit_request", to: "endpoint" });
+    expect((await techWs.waitFor("error")).code).toBe("forbidden");
+    expect(await epWs.quiet((m) => m.type === "commit_request")).toBe(true);
   });
 
   it("rejects offers without exactly one sha-256 fingerprint, and oversize SDP", async () => {
@@ -88,7 +121,7 @@ describe("offer, answer and ICE relay", () => {
     expect((await techWs.next("error")).code).toBe("bad_request");
     epWs.send({ type: "ice", to: "someone-else", candidate: { candidate: "c" } });
     expect((await epWs.next("error")).code).toBe("forbidden");
-    epWs.send({ type: "answer", to: "someone-else", sdp: SDP });
+    epWs.send({ type: "answer", to: "someone-else", sdp: SDP, nonce: NONCE });
     expect((await epWs.next("error")).code).toBe("forbidden");
   });
 

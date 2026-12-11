@@ -90,6 +90,7 @@ const uniq = (caps: readonly Capability[]): Capability[] => ALL_CAPABILITIES.fil
 export class SessionManager {
   private readonly listeners = new Set<(e: ManagerEvent) => void>();
   private readonly opLimiter = new FixedWindowLimiter(LIMITS.opAuthorizePerWindow, LIMITS.opAuthorizeWindowSeconds * 1000);
+  private readonly sasMismatches = new WeakMap<SessionRecord, Map<string, number>>();
   private readonly sysinfoLimiter = new FixedWindowLimiter(1, LIMITS.sysinfoMinIntervalSeconds * 1000);
   readonly endpointGraceMs: number;
   private readonly maxLive: number;
@@ -522,7 +523,35 @@ export class SessionManager {
       outcome: matched ? "success" : "failure",
       detail: { participantId, userId: p.technician.id },
     });
+    if (!matched) {
+      // A man in the middle must not be able to keep re-prompting the employee until someone answers yes.
+      let counts = this.sasMismatches.get(rec);
+      if (!counts) this.sasMismatches.set(rec, (counts = new Map()));
+      const n = (counts.get(participantId) ?? 0) + 1;
+      counts.set(participantId, n);
+      if (n >= LIMITS.sasMismatchesBeforeRemoval && !p.isOwner) {
+        await this.dropParticipant(rec, p, "removed", this.endpointActor(rec), "sas_mismatch");
+        return true;
+      }
+      if (n >= LIMITS.sasMismatchesBeforeRemoval && p.isOwner) {
+        await this.endSession(rec, "error", "ended", this.endpointActor(rec));
+        return true;
+      }
+    }
     this.emitSnapshot(rec);
+    return true;
+  }
+
+  /** The endpoint's peer connection closed or was replaced: the SAS no longer holds. Not a mismatch. */
+  resetSas(sessionId: string, participantId: string): boolean {
+    const rec = this.rec(sessionId);
+    if (!rec || !this.isLive(rec)) return false;
+    const p = rec.session.participants.find((x) => x.id === participantId);
+    if (!p || !PARTICIPANT_LIVE.has(p.state)) return false;
+    if (p.sasConfirmed) {
+      p.sasConfirmed = false;
+      this.emitSnapshot(rec);
+    }
     return true;
   }
 

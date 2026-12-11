@@ -108,9 +108,10 @@ export async function startRig(o: RigOptions = {}): Promise<Rig> {
   const techWs = await tech.connectOk(s.sessionId);
   await techWs.waitFor((m) => m.session?.status === "connected", 8000);
   const client = new AgentClient({ RTCPeerConnection: rtc, iceServers: [], sendSignal: (m) => techWs.send(m) });
+  ui.sasSource = () => client.waitForSas(8000).catch(() => null);
   techWs.ws.on("message", (d) => {
     const m = JSON.parse(String(d));
-    if (m.type === "answer" || (m.type === "ice" && m.from === "endpoint")) void client.handleSignal(m).catch(() => undefined);
+    if (m.type === "answer" || m.type === "commit" || (m.type === "ice" && m.from === "endpoint")) void client.handleSignal(m).catch(() => undefined);
   });
   if (!o.noPeer) {
     await client.connect(15_000);

@@ -114,8 +114,11 @@ export class LiveConnection {
         this.set({ session: m.session });
         this.maybeStartPeer();
         return;
+      case "commit":
+        await this.client?.handleSignal({ type: "commit", from: "endpoint", commitment: m.commitment });
+        return;
       case "answer":
-        await this.client?.handleSignal({ type: "answer", from: "endpoint", sdp: m.sdp }).catch(() => this.set({ error: "The employee's computer sent an unusable answer." }));
+        await this.client?.handleSignal({ type: "answer", from: "endpoint", sdp: m.sdp, nonce: m.nonce }).catch(() => this.set({ error: "The employee's computer sent an unusable answer." }));
         return;
       case "ice":
         await this.client?.handleSignal({ type: "ice", from: "endpoint", candidate: m.candidate });

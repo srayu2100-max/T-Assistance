@@ -10,7 +10,8 @@ import type { ShellKind } from "@t-assistance/protocol";
 
 export interface ScriptedAnswers {
   participant?: (p: ParticipantPrompt) => ParticipantDecision | Promise<ParticipantDecision>;
-  sas?: (name: string, sas: string) => boolean | Promise<boolean>;
+  /** What the employee types for the security code; default: whatever `sasSource` returns. */
+  sas?: (name: string) => string | null | Promise<string | null>;
   file?: (req: { participantName: string; path: string; size: number }) => boolean | Promise<boolean>;
   command?: (req: { participantName: string; shell: ShellKind; command: string }) => boolean | Promise<boolean>;
 }
@@ -18,7 +19,10 @@ export interface ScriptedAnswers {
 /** A UI for tests: records everything shown and answers from callbacks. */
 export class ScriptedUi implements EmployeeUi {
   readonly prompts: ParticipantPrompt[] = [];
-  readonly sasShown: Array<{ name: string; sas: string }> = [];
+  /** Names of the technicians the employee was asked to check, in order. */
+  readonly sasPrompts: string[] = [];
+  /** Stands in for the technician reading the code aloud. */
+  sasSource?: () => string | null | Promise<string | null>;
   readonly fileRequests: Array<{ participantName: string; path: string; size: number }> = [];
   readonly commandRequests: Array<{ participantName: string; shell: ShellKind; command: string }> = [];
   readonly notices: UiNotice[] = [];
@@ -40,9 +44,10 @@ export class ScriptedUi implements EmployeeUi {
     this.prompts.push(p);
     return this.answers.participant ? this.answers.participant(p) : { granted: p.requested.filter((c) => c !== "view"), askEachCommand: false };
   }
-  async confirmSas(name: string, sas: string): Promise<boolean> {
-    this.sasShown.push({ name, sas });
-    return this.answers.sas ? this.answers.sas(name, sas) : true;
+  async enterSas(name: string): Promise<string | null> {
+    this.sasPrompts.push(name);
+    if (this.answers.sas) return this.answers.sas(name);
+    return this.sasSource?.() ?? null;
   }
   async approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean> {
     this.fileRequests.push(req);
