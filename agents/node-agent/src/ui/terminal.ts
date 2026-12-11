@@ -134,6 +134,10 @@ export class TerminalUi implements EmployeeUi {
     this.write("Nothing happens on this computer until you approve it here. Type `end` at any time to stop.");
   }
 
+  async askCode(): Promise<string> {
+    return (await this.ask("Enter the code IT gave you:")).trim();
+  }
+
   async askParticipant(p: ParticipantPrompt): Promise<ParticipantDecision> {
     const t = p.technician;
     const name = this.s(t.displayName);

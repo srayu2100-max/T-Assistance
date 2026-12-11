@@ -32,6 +32,10 @@ export class ScriptedUi implements EmployeeUi {
   showStart(): void {
     this.started = true;
   }
+  code = "000000000";
+  async askCode(): Promise<string> {
+    return this.code;
+  }
   async askParticipant(p: ParticipantPrompt): Promise<ParticipantDecision> {
     this.prompts.push(p);
     return this.answers.participant ? this.answers.participant(p) : { granted: p.requested.filter((c) => c !== "view"), askEachCommand: false };

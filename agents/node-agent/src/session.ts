@@ -1,0 +1,667 @@
+import { webcrypto } from "node:crypto";
+import { hostname as osHostname, userInfo } from "node:os";
+import WebSocket from "ws";
+import {
+  HELLO_PROOF_DOMAIN,
+  LIMITS,
+  formatSas,
+  parseJsonText,
+  parseServerToClient,
+  sanitizeForDisplay,
+  sanitizeForLog,
+  type Capability,
+  type ClientToServer,
+  type EndpointInfo,
+  type ErrorCode,
+  type OpAuthorize,
+  type OpResult,
+  type Participant,
+  type ServerToClient,
+  type Session,
+  type SystemInfo,
+  type VerifiedTechnician,
+} from "@t-assistance/protocol";
+import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
+import { signalUrl, type AgentConfig } from "./config.js";
+import type { LocalLog } from "./locallog.js";
+import { collectSystemInfo } from "./ops/sysinfo.js";
+import { ShellRunner } from "./ops/shell.js";
+import { Peer } from "./peer.js";
+import { AGENT_CAPABILITIES, AgentPolicy } from "./policy.js";
+import { RequestHandler } from "./requests.js";
+import type { BannerState, EmployeeUi, UserCommand } from "./ui/types.js";
+
+export const AGENT_VERSION = "0.1.0";
+
+export type SessionEndReason = "employee" | "server" | "signaling_lost" | "error";
+export interface SessionResult {
+  reason: SessionEndReason;
+  message?: string;
+  sessionId?: string;
+}
+
+export interface AgentSessionOptions {
+  config: AgentConfig;
+  ui: EmployeeUi;
+  home: string;
+  log: LocalLog;
+  rtc: PeerConnectionCtor;
+  platform?: NodeJS.Platform;
+  /** Defaults to 30 s (LIMITS.agentSignalLossSeconds); tests use less. */
+  signalLossMs?: number;
+  reconnectDelayMs?: number;
+  opAuthorizeTimeoutMs?: number;
+  transferIdleMs?: number;
+  hostname?: string;
+  osUser?: string;
+  shell?: ShellRunner;
+  collect?: () => Promise<SystemInfo>;
+  /** Directories whose files are never offered to a pull (config, logs). */
+  extraForbiddenDirs?: string[];
+}
+
+class StartError extends Error {}
+class SignalClosed extends Error {
+  constructor(readonly code: number) {
+    super(`signaling closed (${code})`);
+  }
+}
+
+type KnownParticipant = { tech: VerifiedTechnician; name: string };
+
+const FATAL_CLOSE = new Set([4400, 4401, 4403, 4409, 4429]);
+
+function b64url(buf: ArrayBuffer): string {
+  return Buffer.from(buf).toString("base64url");
+}
+
+function verified(t: VerifiedTechnician): VerifiedTechnician {
+  return {
+    displayName: sanitizeForDisplay(t.displayName, LIMITS.displayNameChars),
+    ...(t.email ? { email: sanitizeForDisplay(t.email, LIMITS.shortTextChars) } : {}),
+    ...(t.department ? { department: sanitizeForDisplay(t.department, LIMITS.shortTextChars) } : {}),
+    teams: t.teams.map((x) => sanitizeForDisplay(x, LIMITS.shortTextChars)),
+  };
+}
+
+/**
+ * The agent's state machine: join, signaling, consent prompts, one Peer per
+ * participant, local-first revocation, and a hard end on signaling loss.
+ */
+export class AgentSession {
+  readonly policy: AgentPolicy;
+  readonly requests: RequestHandler;
+  private readonly shell: ShellRunner;
+  private readonly platform: NodeJS.Platform;
+  private readonly signalLossMs: number;
+  private readonly reconnectDelayMs: number;
+  private readonly opTimeoutMs: number;
+
+  private sessionId = "";
+  private endpointToken = "";
+  private privateKey?: CryptoKey;
+  private ws?: WebSocket;
+  private iceServers: RTCIceServer[] = [];
+  private ended = false;
+  private lossTimer?: NodeJS.Timeout;
+  private reconnecting = false;
+  private readonly known = new Map<string, KnownParticipant>();
+  private readonly peers = new Map<string, Peer>();
+  private readonly asking = new Set<string>();
+  private readonly lastCaps = new Map<string, string>();
+  private readonly pendingOps = new Map<string, { resolve(r: { ok: true } | { ok: false; code: ErrorCode }): void; timer: NodeJS.Timeout }>();
+  private uiQueue: Promise<unknown> = Promise.resolve();
+  private offerChain: Promise<unknown> = Promise.resolve();
+  private welcomeWaiter?: { resolve(): void; reject(e: unknown): void };
+  private resolveResult!: (r: SessionResult) => void;
+  private readonly result = new Promise<SessionResult>((res) => (this.resolveResult = res));
+
+  constructor(private readonly o: AgentSessionOptions) {
+    this.platform = o.platform ?? process.platform;
+    this.policy = new AgentPolicy(o.config.requireSas);
+    this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform });
+    this.signalLossMs = o.signalLossMs ?? LIMITS.agentSignalLossSeconds * 1000;
+    this.reconnectDelayMs = o.reconnectDelayMs ?? 1000;
+    this.opTimeoutMs = o.opAuthorizeTimeoutMs ?? LIMITS.opAuthorizeTimeoutMs;
+    this.requests = new RequestHandler({
+      config: o.config,
+      home: o.home,
+      log: o.log,
+      ui: o.ui,
+      policy: this.policy,
+      shell: this.shell,
+      forbiddenDirs: [o.log.dir, ...(o.extraForbiddenDirs ?? [])],
+      platform: this.platform,
+      transferIdleMs: o.transferIdleMs ?? 30_000,
+      collect: o.collect ?? (() => collectSystemInfo({ agentVersion: AGENT_VERSION, platform: this.platform })),
+      opAuthorize: (m) => this.opAuthorize(m),
+      opResult: (id, outcome, detail) => this.opResult(id, outcome, detail),
+      nameOf: (pid) => this.known.get(pid)?.name ?? "A technician",
+      peerOf: (pid) => this.peers.get(pid),
+    });
+  }
+
+  get id(): string {
+    return this.sessionId;
+  }
+  get isEnded(): boolean {
+    return this.ended;
+  }
+
+  // ===================================================================== run
+  async run(code?: string): Promise<SessionResult> {
+    const ui = this.o.ui;
+    ui.onCommand((c) => this.onUserCommand(c));
+    ui.showStart();
+    try {
+      const entered = code ?? (await ui.askCode());
+      await this.join(entered);
+      await this.refreshIce(true);
+      await this.connectOnce();
+    } catch (err) {
+      const msg = err instanceof StartError ? err.message : err instanceof SignalClosed ? "The support server refused the connection." : "Could not reach the support server.";
+      ui.notify({ kind: "warning", text: msg });
+      await this.end("error", msg);
+    }
+    return this.result;
+  }
+
+  // ==================================================================== join
+  private async join(rawCode: string): Promise<void> {
+    const code = rawCode.replace(/[\s-]/g, "");
+    if (!/^[0-9A-Za-z]{4,32}$/.test(code)) throw new StartError("That does not look like a join code.");
+    const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
+    this.privateKey = pair.privateKey;
+    const j = (await webcrypto.subtle.exportKey("jwk", pair.publicKey)) as { kty: string; crv: string; x: string; y: string };
+    const endpoint: EndpointInfo = {
+      kind: "agent",
+      platform: this.platform === "win32" ? "windows" : this.platform === "darwin" ? "macos" : "linux",
+      hostname: sanitizeForLog(this.o.hostname ?? osHostname(), LIMITS.shortTextChars),
+      osUser: sanitizeForLog(this.o.osUser ?? safeUser(), LIMITS.shortTextChars),
+      agentVersion: AGENT_VERSION,
+    };
+    let res: Response;
+    try {
+      res = await fetch(`${this.o.config.serverUrl}/sessions/join`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, endpoint, deviceKey: { kty: j.kty, crv: j.crv, x: j.x, y: j.y } }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new StartError("Could not reach the support server.");
+    }
+    if (res.status === 404) throw new StartError("That code is not valid, has expired, or was already used. Ask IT for a new one.");
+    if (res.status === 429) throw new StartError("Too many attempts. Wait a few minutes and try again.");
+    if (!res.ok) throw new StartError(`The support server refused the request (${res.status}).`);
+    const body = (await res.json().catch(() => null)) as { sessionId?: unknown; endpointToken?: unknown } | null;
+    if (!body || typeof body.sessionId !== "string" || typeof body.endpointToken !== "string") throw new StartError("The support server sent an unexpected answer.");
+    this.sessionId = body.sessionId;
+    this.endpointToken = body.endpointToken;
+    this.o.log.append({ type: "session_joined", sessionId: this.sessionId, outcome: "success", detail: { server: this.o.config.serverUrl } });
+  }
+
+  private async refreshIce(first = false): Promise<void> {
+    try {
+      const res = await fetch(`${this.o.config.serverUrl}/sessions/${encodeURIComponent(this.sessionId)}/ice-servers`, {
+        headers: { authorization: `Bearer ${this.endpointToken}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const body = (await res.json()) as { iceServers?: unknown };
+      if (Array.isArray(body.iceServers)) {
+        this.iceServers = body.iceServers.filter(
+          (s): s is RTCIceServer => typeof s === "object" && s !== null && (typeof (s as RTCIceServer).urls === "string" || Array.isArray((s as RTCIceServer).urls)),
+        );
+      }
+    } catch {
+      if (first) this.o.ui.notify({ kind: "warning", text: "Could not get relay (TURN) settings; direct connections only." });
+    }
+  }
+
+  // ============================================================== signaling
+  private connectOnce(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(signalUrl(this.o.config.serverUrl), { maxPayload: LIMITS.wsMaxPayloadBytes, handshakeTimeout: 10_000, followRedirects: false });
+      this.ws = ws;
+      let welcomed = false;
+      this.welcomeWaiter = {
+        resolve: () => {
+          welcomed = true;
+          resolve();
+        },
+        reject,
+      };
+      ws.on("message", (data, isBinary) => {
+        if (ws !== this.ws || isBinary) return;
+        const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : data.toString();
+        const json = parseJsonText(text, LIMITS.wsMaxPayloadBytes);
+        const msg = json.ok ? parseServerToClient(json.value) : json;
+        if (!msg.ok) {
+          this.o.log.append({ type: "signal_invalid_message", sessionId: this.sessionId, outcome: "failure" });
+          return;
+        }
+        void this.onSignal(msg.value).catch((err) => this.o.log.append({ type: "internal_error", sessionId: this.sessionId, outcome: "failure", detail: { error: String(err) } }));
+      });
+      ws.on("error", () => undefined);
+      ws.on("close", (code) => {
+        if (ws !== this.ws) return;
+        this.ws = undefined;
+        if (!welcomed) reject(new SignalClosed(code));
+        this.onSignalClosed(code);
+      });
+    });
+  }
+
+  private sendSignal(msg: ClientToServer): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(msg));
+    return true;
+  }
+
+  private async onSignal(m: ServerToClient): Promise<void> {
+    if (this.ended) return;
+    switch (m.type) {
+      case "challenge": {
+        const data = new TextEncoder().encode(HELLO_PROOF_DOMAIN + this.sessionId + "\n" + m.nonce);
+        const sig = await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.privateKey as CryptoKey, data);
+        this.sendSignal({ type: "hello", as: "endpoint", sessionId: this.sessionId, token: this.endpointToken, proof: b64url(sig) });
+        return;
+      }
+      case "welcome":
+        this.policy.signalingConnected = true;
+        if (this.lossTimer) clearTimeout(this.lossTimer);
+        this.lossTimer = undefined;
+        this.reconnecting = false;
+        this.applySnapshot(m.session);
+        this.welcomeWaiter?.resolve();
+        this.o.log.append({ type: "signaling_connected", sessionId: this.sessionId, outcome: "success" });
+        this.banner();
+        return;
+      case "session":
+        this.applySnapshot(m.session);
+        this.refreshPeers();
+        this.banner();
+        return;
+      case "participant_request":
+        this.known.set(m.participant.id, { tech: verified(m.technician), name: verified(m.technician).displayName });
+        this.policy.setCeiling(m.participant.id, m.participant.ceiling);
+        this.askParticipant(m.participant.id, m.requested, false);
+        return;
+      case "consent_request":
+        if (this.policy.has(m.participantId)) this.askParticipant(m.participantId, m.requested, true);
+        return;
+      case "offer":
+        this.offerChain = this.offerChain.then(() => this.onOffer(m.from, m.sdp)).catch(() => undefined);
+        return;
+      case "ice":
+        void this.peers.get(m.from)?.addIce(m.candidate);
+        return;
+      case "op_authorized": {
+        const p = this.pendingOps.get(m.opId);
+        if (!p) return;
+        clearTimeout(p.timer);
+        this.pendingOps.delete(m.opId);
+        p.resolve(m.ok ? { ok: true } : { ok: false, code: m.reason ?? "not_authorized_by_server" });
+        return;
+      }
+      case "participant_gone":
+        await this.cleanupParticipant(m.participantId, m.reason);
+        this.banner();
+        return;
+      case "end":
+        await this.end("server", m.reason);
+        return;
+      case "error":
+        this.o.log.append({ type: "server_error", sessionId: this.sessionId, outcome: "failure", detail: { code: m.code, message: m.message } });
+        return;
+      case "ping":
+        this.sendSignal({ type: "pong" });
+        return;
+      case "answer":
+        return;
+    }
+  }
+
+  private onSignalClosed(code: number): void {
+    if (this.ended) return;
+    this.policy.signalingConnected = false;
+    for (const [id, p] of this.pendingOps) {
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, code: "not_authorized_by_server" });
+      this.pendingOps.delete(id);
+    }
+    if (code === 4410) {
+      void this.end("server", "session ended");
+      return;
+    }
+    if (FATAL_CLOSE.has(code)) {
+      this.o.ui.notify({ kind: "warning", text: "The support server closed the connection and will not accept this device again." });
+      void this.end("error", `signaling closed (${code})`);
+      return;
+    }
+    this.o.ui.notify({ kind: "warning", text: "Lost the connection to the support server. Nothing can be run until it returns." });
+    this.banner();
+    if (!this.lossTimer) {
+      this.lossTimer = setTimeout(() => {
+        this.o.ui.notify({ kind: "warning", text: "The connection to the support server did not return. Ending the session." });
+        void this.end("signaling_lost");
+      }, this.signalLossMs);
+    }
+    if (!this.reconnecting) void this.reconnectLoop();
+  }
+
+  private async reconnectLoop(): Promise<void> {
+    this.reconnecting = true;
+    while (!this.ended && this.reconnecting) {
+      await new Promise((r) => setTimeout(r, this.reconnectDelayMs));
+      if (this.ended) return;
+      try {
+        await this.connectOnce();
+        return;
+      } catch (err) {
+        if (err instanceof SignalClosed && FATAL_CLOSE.has(err.code)) {
+          void this.end("error", `signaling closed (${err.code})`);
+          return;
+        }
+        if (err instanceof SignalClosed && err.code === 4410) {
+          void this.end("server", "session ended");
+          return;
+        }
+      }
+    }
+  }
+
+  // ================================================================== ops
+  private opAuthorize(msg: Omit<OpAuthorize, "type">): Promise<{ ok: true } | { ok: false; code: ErrorCode }> {
+    if (!this.policy.signalingConnected || this.ended) return Promise.resolve({ ok: false, code: "not_authorized_by_server" });
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingOps.delete(msg.opId);
+        resolve({ ok: false, code: "timeout" });
+      }, this.opTimeoutMs);
+      this.pendingOps.set(msg.opId, { resolve, timer });
+      if (!this.sendSignal({ type: "op_authorize", ...msg })) {
+        clearTimeout(timer);
+        this.pendingOps.delete(msg.opId);
+        resolve({ ok: false, code: "not_authorized_by_server" });
+      }
+    });
+  }
+
+  private opResult(opId: string, outcome: OpResult["outcome"], detail: OpResult["detail"] = {}): void {
+    this.sendSignal({ type: "op_result", opId, outcome, detail });
+  }
+
+  // ========================================================== participants
+  private applySnapshot(s: Session): void {
+    for (const p of s.participants) {
+      const v = verified(p.technician);
+      this.known.set(p.id, { tech: v, name: v.displayName });
+      if (p.state === "left" || p.state === "removed" || p.state === "rejected") {
+        if (this.policy.has(p.id) || this.peers.has(p.id)) void this.cleanupParticipant(p.id, p.state);
+        continue;
+      }
+      this.policy.setCeiling(p.id, p.ceiling);
+    }
+  }
+
+  private async cleanupParticipant(pid: string, reason: string): Promise<void> {
+    // Local first: stop everything this person had running, then forget them.
+    this.policy.remove(pid);
+    await this.requests.abortFor(pid);
+    const peer = this.peers.get(pid);
+    this.peers.delete(pid);
+    peer?.close();
+    this.lastCaps.delete(pid);
+    this.o.log.append({ type: "participant_gone", sessionId: this.sessionId, participantId: pid, detail: { reason } });
+    const name = this.known.get(pid)?.name;
+    if (name) this.o.ui.notify({ kind: "info", text: `${name} is no longer connected (${reason}).` });
+  }
+
+  private enqueueUi<T>(task: () => Promise<T>): Promise<T> {
+    const p = this.uiQueue.then(task, task);
+    this.uiQueue = p.catch(() => undefined);
+    return p;
+  }
+
+  private askParticipant(pid: string, requestedRaw: Capability[], upgrade: boolean): void {
+    if (this.asking.has(pid)) return;
+    const known = this.known.get(pid);
+    if (!known) return;
+    this.asking.add(pid);
+    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c));
+    void this.enqueueUi(async () => {
+      try {
+        if (this.ended) return;
+        const current = upgrade ? this.policy.consentOf(pid) : [];
+        const dec = await this.o.ui.askParticipant({ participantId: pid, technician: known.tech, requested, upgrade, current });
+        if (this.ended) return;
+        const picked = (dec.granted ?? []).filter((c) => requested.includes(c));
+        if (upgrade) {
+          const next = [...new Set([...current, ...picked])];
+          if (picked.length === 0) {
+            this.o.log.append({ type: "consent_upgrade_declined", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { requested } });
+            this.o.ui.notify({ kind: "info", text: `You did not grant ${known.name} the extra access they asked for.` });
+            return;
+          }
+          const askEach = picked.includes("shell") ? dec.askEachCommand : this.policy.askEach(pid);
+          this.policy.setConsent(pid, next, askEach);
+          this.sendSignal({ type: "consent", participantId: pid, granted: next, askEachCommand: askEach });
+          this.o.log.append({ type: "consent_changed", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { granted: next, askEachCommand: askEach } });
+        } else if (picked.length === 0) {
+          this.policy.remove(pid);
+          this.sendSignal({ type: "consent", participantId: pid, granted: null });
+          this.o.log.append({ type: "consent_declined", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { requested } });
+          this.o.ui.notify({ kind: "info", text: `You declined ${known.name}.` });
+        } else {
+          this.policy.setConsent(pid, picked, dec.askEachCommand && picked.includes("shell"));
+          this.sendSignal({ type: "consent", participantId: pid, granted: picked, askEachCommand: dec.askEachCommand && picked.includes("shell") });
+          this.o.log.append({ type: "consent_granted", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { granted: picked, askEachCommand: dec.askEachCommand } });
+        }
+        this.refreshPeers();
+        this.banner();
+      } finally {
+        this.asking.delete(pid);
+      }
+    });
+  }
+
+  // =============================================================== peers
+  private async onOffer(pid: string, sdp: string): Promise<void> {
+    if (this.ended) return;
+    if (!this.policy.has(pid) || this.policy.consentOf(pid).length === 0) {
+      this.o.log.append({ type: "offer_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "no local consent" } });
+      return;
+    }
+    const old = this.peers.get(pid);
+    if (old) {
+      this.peers.delete(pid);
+      old.close();
+    }
+    this.policy.setSas(pid, false);
+    await this.refreshIce();
+    const peer = new Peer(pid, this.o.rtc, this.iceServers, {
+      onIce: (p, candidate) => void this.sendSignal({ type: "ice", to: p, candidate }),
+      onCtlOpen: (pr) => this.onCtlOpen(pr),
+      onCtlMessage: (pr, data) => {
+        if (this.peers.get(pr.participantId) === pr) this.requests.handle(pr.participantId, data);
+      },
+      onFileChannel: (pr, ch) => {
+        if (this.peers.get(pr.participantId) === pr) this.requests.onFileChannel(pr.participantId, ch);
+        else ch.close();
+      },
+      onClosed: (pr) => {
+        if (this.ended) return;
+        if (this.peers.get(pr.participantId) === pr) {
+          this.peers.delete(pr.participantId);
+          void this.requests.abortFor(pr.participantId);
+          this.policy.setSas(pr.participantId, false);
+          this.sendSignal({ type: "sas_result", participantId: pr.participantId, matched: false });
+          this.banner();
+        }
+      },
+    });
+    this.peers.set(pid, peer);
+    let answer: { answerSdp: string; sas: string };
+    try {
+      answer = await peer.accept(sdp);
+    } catch (err) {
+      this.o.log.append({ type: "offer_rejected", sessionId: this.sessionId, participantId: pid, outcome: "failure", detail: { error: String(err) } });
+      this.peers.delete(pid);
+      peer.close();
+      return;
+    }
+    if (this.ended || this.peers.get(pid) !== peer) return;
+    this.sendSignal({ type: "answer", to: pid, sdp: answer.answerSdp });
+    this.confirmSas(pid, peer, answer.sas);
+  }
+
+  private confirmSas(pid: string, peer: Peer, sas: string): void {
+    const name = this.known.get(pid)?.name ?? "the technician";
+    void this.enqueueUi(async () => {
+      if (this.ended || peer.isClosed || this.peers.get(pid) !== peer) return;
+      const ok = await this.o.ui.confirmSas(name, formatSas(sas));
+      if (this.ended || peer.isClosed || this.peers.get(pid) !== peer) return;
+      this.policy.setSas(pid, ok);
+      this.sendSignal({ type: "sas_result", participantId: pid, matched: ok });
+      this.o.log.append({ type: ok ? "sas_confirmed" : "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: ok ? "success" : "failure" });
+      if (!ok) {
+        this.o.ui.notify({ kind: "warning", text: `The security code did not match for ${name}. The connection was closed. Someone may be intercepting it; tell IT.` });
+        this.peers.delete(pid);
+        await this.requests.abortFor(pid);
+        peer.close();
+      }
+      this.refreshPeers();
+      this.banner();
+    });
+  }
+
+  private capsEvent(pid: string) {
+    return { t: "caps" as const, effective: this.policy.effective(pid), sasConfirmed: this.policy.sasOf(pid) };
+  }
+
+  private onCtlOpen(peer: Peer): void {
+    const pid = peer.participantId;
+    const caps = this.capsEvent(pid);
+    peer.sendCtl(
+      JSON.stringify({
+        t: "hello",
+        agentVersion: AGENT_VERSION,
+        platform: this.platform === "win32" ? "windows" : this.platform === "darwin" ? "macos" : "linux",
+        shells: this.shell.availableShells(),
+        effective: caps.effective,
+        sasConfirmed: caps.sasConfirmed,
+        maxFileBytes: this.o.config.maxFileBytes,
+      }),
+    );
+    this.lastCaps.set(pid, JSON.stringify([caps.effective, caps.sasConfirmed]));
+  }
+
+  /** Tell each technician what they can currently do (only when it changed). */
+  private refreshPeers(): void {
+    for (const [pid, peer] of this.peers) {
+      const caps = this.capsEvent(pid);
+      const key = JSON.stringify([caps.effective, caps.sasConfirmed]);
+      if (this.lastCaps.get(pid) === key) continue;
+      if (peer.sendCtl(JSON.stringify(caps))) this.lastCaps.set(pid, key);
+    }
+  }
+
+  private banner(): void {
+    const state: BannerState = {
+      connected: this.policy.signalingConnected,
+      technicians: this.policy
+        .participants()
+        .filter((pid) => this.policy.consentOf(pid).length > 0)
+        .map((pid) => ({ participantId: pid, name: this.known.get(pid)?.name ?? "technician", effective: this.policy.effective(pid), sasConfirmed: this.policy.sasOf(pid) })),
+    };
+    this.o.ui.showBanner(state);
+  }
+
+  // ========================================================== employee input
+  private onUserCommand(cmd: UserCommand): void {
+    switch (cmd.kind) {
+      case "end":
+        void this.end("employee");
+        return;
+      case "say":
+        void this.requests.say(cmd.text).then((n) => {
+          if (n === 0) this.o.ui.notify({ kind: "info", text: "Nobody can receive chat messages right now." });
+        });
+        return;
+      case "status":
+        this.banner();
+        return;
+      case "revoke":
+        void this.revoke(cmd.capability, cmd.participant);
+        return;
+    }
+  }
+
+  /** Local-first revoke (design 6.4 item 23). */
+  async revoke(cap: Capability, filter?: string): Promise<number> {
+    const f = filter?.toLowerCase();
+    const targets = this.policy.participants().filter((pid) => this.policy.consentOf(pid).includes(cap) && (!f || (this.known.get(pid)?.name ?? "").toLowerCase().includes(f)));
+    if (targets.length === 0) {
+      this.o.ui.notify({ kind: "info", text: `Nobody currently has "${cap}" access.` });
+      return 0;
+    }
+    for (const pid of targets) {
+      this.policy.revoke(pid, [cap]);
+      await this.requests.abortFor(pid, [cap]);
+      this.refreshPeers();
+      const remaining = this.policy.consentOf(pid);
+      this.sendSignal({ type: "consent", participantId: pid, granted: remaining, askEachCommand: this.policy.askEach(pid) });
+      this.o.log.append({ type: "consent_revoked", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { capability: cap, remaining } });
+      this.o.ui.notify({ kind: "info", text: `Revoked "${cap}" for ${this.known.get(pid)?.name ?? "technician"}.` });
+    }
+    this.banner();
+    return targets.length;
+  }
+
+  // ==================================================================== end
+  async end(reason: SessionEndReason, message?: string): Promise<void> {
+    if (this.ended) return;
+    this.ended = true;
+    this.policy.signalingConnected = false;
+    if (this.lossTimer) clearTimeout(this.lossTimer);
+    this.reconnecting = false;
+    for (const p of this.pendingOps.values()) {
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, code: "session_ended" });
+    }
+    this.pendingOps.clear();
+    await this.requests.abortAll();
+    for (const p of [...this.peers.values()]) p.close();
+    this.peers.clear();
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (reason !== "server") {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 1500);
+          ws.send(JSON.stringify({ type: "end" }), () => (clearTimeout(t), resolve()));
+        });
+      }
+      ws.close(1000);
+      setTimeout(() => ws.terminate(), 1000).unref();
+    } else {
+      ws?.terminate();
+    }
+    this.o.log.append({ type: "session_ended", sessionId: this.sessionId || undefined, outcome: reason === "error" ? "failure" : "success", detail: { reason, ...(message ? { message } : {}) } });
+    this.o.ui.notify({ kind: "info", text: reason === "employee" ? "Session ended. Nobody has access to this computer now." : `Session ended (${message ?? reason}). Nobody has access to this computer now.` });
+    this.resolveResult({ reason, message, sessionId: this.sessionId || undefined });
+  }
+}
+
+function safeUser(): string {
+  try {
+    return userInfo().username;
+  } catch {
+    return "unknown";
+  }
+}

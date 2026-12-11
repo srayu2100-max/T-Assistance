@@ -8,3 +8,6 @@ export * from "./ops/files.js";
 export * from "./ui/types.js";
 export * from "./ui/scripted.js";
 export * from "./ui/terminal.js";
+export * from "./peer.js";
+export * from "./requests.js";
+export * from "./session.js";

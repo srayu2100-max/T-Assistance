@@ -1,0 +1,635 @@
+import {
+  LIMITS,
+  computeSas,
+  extractFingerprint,
+  formatSas,
+  parseCtlEvent,
+  parseJsonText,
+  sha256Hex,
+  type Capability,
+  type CtlEvent,
+  type CtlRequest,
+  type ErrorCode,
+  type IceCandidateInit,
+  type ShellKind,
+  type SystemInfo,
+} from "@t-assistance/protocol";
+
+/** A constructor with the shape of the W3C RTCPeerConnection (browser, or node-datachannel/polyfill). */
+export type PeerConnectionCtor = new (config?: RTCConfiguration) => RTCPeerConnection;
+
+/** Messages the technician side sends over signaling; the caller adds nothing else. */
+export type OutgoingSignal =
+  | { type: "offer"; to: "endpoint"; sdp: string }
+  | { type: "ice"; to: "endpoint"; candidate: IceCandidateInit };
+
+/** Messages from signaling that AgentClient consumes. */
+export type IncomingSignal =
+  | { type: "answer"; from: "endpoint"; sdp: string }
+  | { type: "ice"; from: "endpoint"; candidate: IceCandidateInit };
+
+export interface AgentClientOptions {
+  RTCPeerConnection: PeerConnectionCtor;
+  iceServers?: RTCIceServer[];
+  sendSignal(msg: OutgoingSignal): void;
+  /** Generates ids; defaults to crypto.randomUUID. */
+  newId?: () => string;
+}
+
+export class AgentError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AgentError";
+  }
+}
+
+export type CtlHello = Extract<CtlEvent, { t: "hello" }>;
+
+export interface ShellResult {
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface ShellHandle {
+  id: string;
+  done: Promise<ShellResult>;
+  cancel(): void;
+}
+
+export interface PullResult {
+  name: string;
+  size: number;
+  sha256: string;
+  data: Uint8Array;
+}
+
+interface FileSink {
+  label: string;
+  channel: RTCDataChannel;
+  buffer?: Uint8Array;
+  bytes: number;
+  early: Uint8Array[];
+  size?: number;
+  closed: boolean;
+  onProgress?: (n: number) => void;
+  waiters: Array<() => void>;
+  overflow: boolean;
+  written?: number;
+}
+
+interface Pending {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  /** Return true when the request is finished. */
+  onEvent(ev: CtlEvent): boolean;
+}
+
+const HIGH = LIMITS.fileBufferHighWater;
+const LOW = LIMITS.fileBufferLowWater;
+
+function randomId(): string {
+  return globalThis.crypto.randomUUID();
+}
+
+/**
+ * The technician side of the ctl protocol (design 3 and 6.7). Runs in browsers and, with
+ * `node-datachannel/polyfill` injected, in Node tests. It always creates the offer.
+ */
+export class AgentClient {
+  private pc?: RTCPeerConnection;
+  private ctl?: RTCDataChannel;
+  private readonly pending = new Map<string, Pending>();
+  private readonly sinks = new Map<string, FileSink>();
+  private readonly queuedIce: IceCandidateInit[] = [];
+  private remoteSet = false;
+  private closed = false;
+  private localFp: string | null = null;
+  private helloWaiter?: { resolve(): void; reject(e: unknown): void };
+  private readonly newId: () => string;
+
+  hello?: CtlHello;
+  effective: Capability[] = [];
+  sasConfirmedByAgent = false;
+  /** 6-digit SAS (unformatted), set once the answer has been applied. */
+  sas: string | null = null;
+  private sasWaiters: Array<(s: string) => void> = [];
+
+  private capsHandlers: Array<(effective: Capability[], sasConfirmed: boolean) => void> = [];
+  private chatHandlers: Array<(text: string) => void> = [];
+  private closeHandlers: Array<() => void> = [];
+  private errorHandlers: Array<(e: AgentError, ctx: { id?: string; transferId?: string }) => void> = [];
+  private sasHandlers: Array<(sas: string) => void> = [];
+
+  constructor(private readonly opts: AgentClientOptions) {
+    this.newId = opts.newId ?? randomId;
+  }
+
+  // ------------------------------------------------------------- events
+  onCaps(cb: (effective: Capability[], sasConfirmed: boolean) => void): void {
+    this.capsHandlers.push(cb);
+  }
+  onChat(cb: (text: string) => void): void {
+    this.chatHandlers.push(cb);
+  }
+  onClose(cb: () => void): void {
+    this.closeHandlers.push(cb);
+  }
+  /** Errors that no pending request claimed (for example a denied chat message). */
+  onError(cb: (e: AgentError, ctx: { id?: string; transferId?: string }) => void): void {
+    this.errorHandlers.push(cb);
+  }
+  onSas(cb: (sas: string) => void): void {
+    this.sasHandlers.push(cb);
+    if (this.sas) cb(this.sas);
+  }
+  waitForSas(timeoutMs = 20_000): Promise<string> {
+    if (this.sas) return Promise.resolve(this.sas);
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new AgentError("timeout", "SAS not available")), timeoutMs);
+      this.sasWaiters.push((s) => (clearTimeout(t), resolve(s)));
+    });
+  }
+  formattedSas(): string | null {
+    return this.sas ? formatSas(this.sas) : null;
+  }
+
+  // --------------------------------------------------------- connection
+  /** Creates the peer connection and the ctl channel, sends the offer, resolves when the agent's hello arrives. */
+  async connect(timeoutMs = 30_000): Promise<CtlHello> {
+    if (this.pc) throw new Error("already connected");
+    const pc = new this.opts.RTCPeerConnection({ iceServers: this.opts.iceServers ?? [] });
+    this.pc = pc;
+    pc.onicecandidate = (e) => {
+      if (e.candidate && !this.closed) {
+        const c = e.candidate;
+        this.opts.sendSignal({
+          type: "ice",
+          to: "endpoint",
+          candidate: { candidate: c.candidate, sdpMid: c.sdpMid ?? null, sdpMLineIndex: c.sdpMLineIndex ?? null },
+        });
+      }
+    };
+    pc.ondatachannel = (e) => this.onRemoteChannel(e.channel);
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") this.fail("session_ended", "Peer connection closed");
+    };
+    const ctl = pc.createDataChannel("ctl", { ordered: true });
+    this.ctl = ctl;
+    ctl.onmessage = (e) => this.onCtlMessage(e.data);
+    ctl.onclose = () => this.fail("session_ended", "Control channel closed");
+
+    const hello = new Promise<void>((resolve, reject) => {
+      this.helloWaiter = { resolve, reject };
+    });
+    const timer = setTimeout(() => this.helloWaiter?.reject(new AgentError("timeout", "The employee's computer did not answer")), timeoutMs);
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const sdp = pc.localDescription?.sdp ?? offer.sdp ?? "";
+      this.localFp = extractFingerprint(sdp);
+      if (!this.localFp) throw new AgentError("internal", "Local offer has no usable DTLS fingerprint");
+      this.opts.sendSignal({ type: "offer", to: "endpoint", sdp });
+      await hello;
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.hello as CtlHello;
+  }
+
+  /** Feed `answer` and `ice` messages from the signaling socket here. */
+  async handleSignal(msg: IncomingSignal): Promise<void> {
+    const pc = this.pc;
+    if (!pc || this.closed) return;
+    if (msg.type === "answer") {
+      const remoteFp = extractFingerprint(msg.sdp);
+      if (!remoteFp || !this.localFp) throw new AgentError("bad_request", "Answer has no usable DTLS fingerprint");
+      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      this.remoteSet = true;
+      this.sas = await computeSas(this.localFp, remoteFp);
+      for (const c of this.queuedIce.splice(0)) await this.addIce(c);
+      for (const cb of this.sasHandlers) cb(this.sas);
+      for (const w of this.sasWaiters.splice(0)) w(this.sas);
+    } else if (msg.type === "ice") {
+      if (!this.remoteSet) this.queuedIce.push(msg.candidate);
+      else await this.addIce(msg.candidate);
+    }
+  }
+
+  private async addIce(c: IceCandidateInit): Promise<void> {
+    try {
+      await this.pc?.addIceCandidate({ candidate: c.candidate, sdpMid: c.sdpMid ?? null, sdpMLineIndex: c.sdpMLineIndex ?? null });
+    } catch {
+      /* a bad candidate must not break the session */
+    }
+  }
+
+  close(): void {
+    this.fail("session_ended", "Closed");
+  }
+
+  get isOpen(): boolean {
+    return !this.closed && this.ctl?.readyState === "open";
+  }
+
+  private fail(code: ErrorCode, message: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    const err = new AgentError(code, message);
+    this.helloWaiter?.reject(err);
+    for (const p of [...this.pending.values()]) p.reject(err);
+    this.pending.clear();
+    for (const s of this.sinks.values()) {
+      s.closed = true;
+      for (const w of s.waiters.splice(0)) w();
+    }
+    try {
+      this.pc?.close();
+    } catch {
+      /* already closed */
+    }
+    for (const cb of this.closeHandlers) cb();
+  }
+
+  // ---------------------------------------------------------- ctl in/out
+  private sendCtl(req: CtlRequest): void {
+    const text = JSON.stringify(req);
+    if (new TextEncoder().encode(text).length > LIMITS.ctlMessageBytes) throw new AgentError("too_large", "Message is too large");
+    if (!this.ctl || this.ctl.readyState !== "open") throw new AgentError("session_ended", "Not connected to the employee's computer");
+    this.ctl.send(text);
+  }
+
+  private onCtlMessage(data: unknown): void {
+    if (typeof data !== "string") return;
+    const json = parseJsonText(data, LIMITS.ctlMessageBytes);
+    if (!json.ok) return;
+    const parsed = parseCtlEvent(json.value);
+    if (!parsed.ok) return;
+    const ev = parsed.value;
+    switch (ev.t) {
+      case "hello":
+        this.hello = ev;
+        this.effective = ev.effective;
+        this.sasConfirmedByAgent = ev.sasConfirmed;
+        this.helloWaiter?.resolve();
+        return;
+      case "caps":
+        this.effective = ev.effective;
+        this.sasConfirmedByAgent = ev.sasConfirmed;
+        for (const cb of this.capsHandlers) cb(ev.effective, ev.sasConfirmed);
+        return;
+      case "chat":
+        for (const cb of this.chatHandlers) cb(ev.text);
+        return;
+      default:
+        break;
+    }
+    const key = "id" in ev && ev.id ? ev.id : undefined;
+    const tid = "transferId" in ev && ev.transferId ? ev.transferId : undefined;
+    let handled = false;
+    for (const [k, p] of [...this.pending]) {
+      if ((key !== undefined || tid !== undefined) && p.onEvent(ev)) {
+        this.pending.delete(k);
+        handled = true;
+      }
+    }
+    if (!handled && ev.t === "error") {
+      const e = new AgentError(ev.code, ev.message);
+      for (const cb of this.errorHandlers) cb(e, { id: ev.id, transferId: ev.transferId });
+    }
+  }
+
+  private request<T>(id: string, req: CtlRequest, onEvent: (ev: CtlEvent, resolve: (v: T) => void, reject: (e: unknown) => void) => boolean, timeoutMs: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new AgentError("timeout", "No answer from the employee's computer"));
+      }, timeoutMs);
+      const done = (fn: () => void) => () => {
+        clearTimeout(timer);
+        fn();
+      };
+      this.pending.set(id, {
+        resolve: (v) => done(() => resolve(v as T))(),
+        reject: (e) => done(() => reject(e))(),
+        onEvent: (ev) => {
+          const finished = onEvent(
+            ev,
+            (v) => done(() => resolve(v))(),
+            (e) => done(() => reject(e))(),
+          );
+          return finished;
+        },
+      });
+      try {
+        this.sendCtl(req);
+      } catch (err) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  }
+
+  private isErrorFor(ev: CtlEvent, id?: string, transferId?: string): ev is Extract<CtlEvent, { t: "error" }> {
+    return ev.t === "error" && ((id !== undefined && ev.id === id) || (transferId !== undefined && ev.transferId === transferId));
+  }
+
+  // --------------------------------------------------------- operations
+  async sysinfo(timeoutMs = 30_000): Promise<SystemInfo> {
+    const id = this.newId();
+    return this.request<SystemInfo>(
+      id,
+      { t: "sysinfo.get", id },
+      (ev, resolve, reject) => {
+        if (ev.t === "sysinfo.result" && ev.id === id) return resolve(ev.info), true;
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      timeoutMs,
+    );
+  }
+
+  exec(shell: ShellKind, command: string, opts: { timeoutMs?: number; onOutput?: (stream: "stdout" | "stderr", data: string, seq: number) => void; onStarted?: () => void } = {}): ShellHandle {
+    const id = this.newId();
+    const wait = (opts.timeoutMs ?? LIMITS.shellDefaultTimeoutMs) + 15_000;
+    const done = this.request<ShellResult>(
+      id,
+      { t: "shell.exec", id, shell, command, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) },
+      (ev, resolve, reject) => {
+        if (ev.t === "shell.started" && ev.id === id) return opts.onStarted?.(), false;
+        if (ev.t === "shell.output" && ev.id === id) return opts.onOutput?.(ev.stream, ev.data, ev.seq), false;
+        if (ev.t === "shell.exit" && ev.id === id) {
+          return resolve({ exitCode: ev.exitCode, signal: ev.signal, timedOut: ev.timedOut, truncated: ev.truncated, durationMs: ev.durationMs }), true;
+        }
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      wait,
+    );
+    return {
+      id,
+      done,
+      cancel: () => {
+        try {
+          this.sendCtl({ t: "shell.cancel", id });
+        } catch {
+          /* already closed */
+        }
+      },
+    };
+  }
+
+  /** Sends text as-is on the ctl channel. For protocol tests only. */
+  sendRaw(text: string): void {
+    if (!this.ctl || this.ctl.readyState !== "open") throw new AgentError("session_ended", "Not connected");
+    this.ctl.send(text);
+  }
+
+  chat(text: string): void {
+    this.sendCtl({ t: "chat", id: this.newId(), text });
+  }
+
+  cancelTransfer(transferId: string): void {
+    this.sendCtl({ t: "file.cancel", transferId });
+  }
+
+  /** Sends a file: hash with WebCrypto, offer, wait for ready, stream 16 KiB chunks, wait for the agent's verified save. */
+  async push(name: string, data: Uint8Array, opts: { onProgress?: (sent: number, total: number) => void; timeoutMs?: number } = {}): Promise<{ transferId: string; savedAs: string; sha256: string }> {
+    const id = this.newId();
+    const transferId = this.newId();
+    const sha256 = await sha256Hex(data);
+    const timeoutMs = opts.timeoutMs ?? 60_000;
+    let ready!: (chunk: number) => void;
+    let fail!: (e: unknown) => void;
+    const readyP = new Promise<number>((res, rej) => ((ready = res), (fail = rej)));
+    const doneP = new Promise<{ savedAs: string; sha256: string }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new AgentError("timeout", "Transfer timed out"));
+      }, timeoutMs + data.length / 50_000);
+      this.pending.set(id, {
+        resolve: () => undefined,
+        reject: (e) => (clearTimeout(timer), fail(e), reject(e)),
+        onEvent: (ev) => {
+          if (ev.t === "file.push.ready" && ev.id === id) return ready(ev.chunkBytes), false;
+          if (ev.t === "file.push.done" && ev.transferId === transferId) return clearTimeout(timer), resolve({ savedAs: ev.savedAs, sha256: ev.sha256 }), true;
+          if (this.isErrorFor(ev, id, transferId)) {
+            clearTimeout(timer);
+            const e = new AgentError(ev.code, ev.message);
+            fail(e);
+            reject(e);
+            return true;
+          }
+          return false;
+        },
+      });
+    });
+    doneP.catch(() => undefined);
+    readyP.catch(() => undefined);
+    try {
+      this.sendCtl({ t: "file.push.offer", id, transferId, name, size: data.length, sha256 });
+    } catch (err) {
+      this.pending.delete(id);
+      throw err;
+    }
+    const chunkBytes = Math.min(await readyP, LIMITS.fileChunkBytes);
+    const channel = this.pc!.createDataChannel(`file:${transferId}`, { ordered: true });
+    channel.binaryType = "arraybuffer";
+    try {
+      await this.channelOpen(channel, 15_000);
+      channel.bufferedAmountLowThreshold = LOW;
+      for (let off = 0; off < data.length; off += chunkBytes) {
+        if (this.closed) throw new AgentError("session_ended", "Connection closed");
+        await this.drain(channel, HIGH);
+        // slice() copies, so the caller's buffer is never aliased by the transport
+        channel.send(data.slice(off, Math.min(off + chunkBytes, data.length)));
+        opts.onProgress?.(Math.min(off + chunkBytes, data.length), data.length);
+      }
+      if (data.length === 0) opts.onProgress?.(0, 0);
+      const r = await doneP;
+      return { transferId, ...r };
+    } catch (err) {
+      if (!this.closed) {
+        try {
+          this.sendCtl({ t: "file.cancel", transferId });
+        } catch {
+          /* ignore */
+        }
+      }
+      this.pending.delete(id);
+      throw err;
+    } finally {
+      await this.drain(channel, 0, 2000).catch(() => undefined);
+      channel.close();
+    }
+  }
+
+  /** Requests a file. The agent asks the employee; resolves with verified bytes. */
+  async pull(path: string, opts: { onProgress?: (received: number, total: number) => void; approvalTimeoutMs?: number } = {}): Promise<PullResult> {
+    const id = this.newId();
+    const offer = await this.request<Extract<CtlEvent, { t: "file.pull.offer" }>>(
+      id,
+      { t: "file.pull.request", id, path },
+      (ev, resolve, reject) => {
+        if (ev.t === "file.pull.offer" && ev.id === id) return resolve(ev), true;
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      opts.approvalTimeoutMs ?? 120_000,
+    );
+    if (offer.size > LIMITS.hardMaxFileBytes) {
+      this.cancelTransfer(offer.transferId);
+      throw new AgentError("too_large", "File is too large");
+    }
+    const sink = await this.sinkFor(offer.transferId, 20_000);
+    sink.buffer = new Uint8Array(offer.size);
+    sink.size = offer.size;
+    sink.onProgress = (n) => opts.onProgress?.(n, offer.size);
+    // Replay anything that arrived before the offer.
+    for (const c of sink.early.splice(0)) this.acceptChunk(sink, c);
+    // The agent may also fail mid-transfer.
+    let ctlError: AgentError | undefined;
+    this.pending.set(`pull:${offer.transferId}`, {
+      resolve: () => undefined,
+      reject: () => undefined,
+      onEvent: (ev) => {
+        if (this.isErrorFor(ev, undefined, offer.transferId)) {
+          ctlError = new AgentError(ev.code, ev.message);
+          for (const w of sink.waiters.splice(0)) w();
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      const deadline = Date.now() + 60_000 + offer.size / 20_000;
+      while (sink.bytes < offer.size && !sink.closed && !ctlError && !sink.overflow) {
+        if (Date.now() > deadline) throw new AgentError("timeout", "Transfer timed out");
+        await new Promise<void>((res) => {
+          sink.waiters.push(res);
+          setTimeout(res, 500);
+        });
+      }
+      if (ctlError) throw ctlError;
+      if (sink.overflow) throw new AgentError("too_large", "The employee's computer sent more data than announced");
+      if (sink.bytes < offer.size) throw new AgentError("session_ended", "Transfer interrupted");
+      const digest = await sha256Hex(sink.buffer);
+      if (digest !== offer.sha256) throw new AgentError("hash_mismatch", "The received file does not match its checksum; it was discarded");
+      return { name: offer.name, size: offer.size, sha256: digest, data: sink.buffer };
+    } catch (err) {
+      sink.buffer = undefined;
+      if (!this.closed) {
+        try {
+          this.sendCtl({ t: "file.cancel", transferId: offer.transferId });
+        } catch {
+          /* ignore */
+        }
+      }
+      throw err;
+    } finally {
+      this.pending.delete(`pull:${offer.transferId}`);
+      this.sinks.delete(`file:${offer.transferId}`);
+      try {
+        sink.channel.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // ------------------------------------------------------ file channels
+  private onRemoteChannel(channel: RTCDataChannel): void {
+    if (!channel.label.startsWith("file:")) {
+      channel.close();
+      return;
+    }
+    channel.binaryType = "arraybuffer";
+    const sink: FileSink = { label: channel.label, channel, bytes: 0, early: [], closed: false, waiters: [], overflow: false };
+    this.sinks.set(channel.label, sink);
+    channel.onmessage = (e) => {
+      const d = e.data as unknown;
+      let chunk: Uint8Array | undefined;
+      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d);
+      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      if (!chunk) return;
+      if (!sink.buffer) {
+        // Before file.pull.offer: keep it, but never more than a sane amount.
+        sink.bytes += chunk.length;
+        if (sink.bytes > LIMITS.hardMaxFileBytes) sink.overflow = true;
+        else sink.early.push(chunk.slice());
+        return;
+      }
+      this.acceptChunk(sink, chunk);
+    };
+    channel.onclose = () => {
+      sink.closed = true;
+      for (const w of sink.waiters.splice(0)) w();
+    };
+  }
+
+  private acceptChunk(sink: FileSink, chunk: Uint8Array): void {
+    if (!sink.buffer || sink.size === undefined) return;
+    // `bytes` already includes early chunks counted before the offer arrived; recompute from the buffer.
+    const written = sink.written ?? 0;
+    if (written + chunk.length > sink.size) {
+      sink.overflow = true;
+    } else {
+      sink.buffer.set(chunk, written);
+      sink.written = written + chunk.length;
+    }
+    sink.bytes = sink.written ?? written;
+    sink.onProgress?.(sink.bytes);
+    for (const w of sink.waiters.splice(0)) w();
+  }
+
+  private async sinkFor(transferId: string, timeoutMs: number): Promise<FileSink> {
+    const label = `file:${transferId}`;
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const s = this.sinks.get(label);
+      if (s) {
+        s.written = 0;
+        s.bytes = 0;
+        return s;
+      }
+      if (this.closed) throw new AgentError("session_ended", "Connection closed");
+      if (Date.now() > end) throw new AgentError("timeout", "The file channel did not open");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  private channelOpen(ch: RTCDataChannel, timeoutMs: number): Promise<void> {
+    if (ch.readyState === "open") return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new AgentError("timeout", "The file channel did not open")), timeoutMs);
+      ch.onopen = () => (clearTimeout(t), resolve());
+      ch.onclose = () => (clearTimeout(t), reject(new AgentError("session_ended", "File channel closed")));
+    });
+  }
+
+  /** Wait until bufferedAmount <= level (backpressure). */
+  private async drain(ch: RTCDataChannel, level: number, maxMs = 60_000): Promise<void> {
+    const end = Date.now() + maxMs;
+    while (ch.bufferedAmount > level) {
+      if (ch.readyState !== "open") throw new AgentError("session_ended", "File channel closed");
+      if (Date.now() > end) throw new AgentError("timeout", "File channel is stuck");
+      await new Promise<void>((res) => {
+        const t = setTimeout(res, 25);
+        ch.addEventListener(
+          "bufferedamountlow",
+          () => {
+            clearTimeout(t);
+            res();
+          },
+          { once: true },
+        );
+      });
+    }
+  }
+}

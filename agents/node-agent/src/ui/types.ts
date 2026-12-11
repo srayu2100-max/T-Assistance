@@ -40,6 +40,8 @@ export type UserCommand =
  */
 export interface EmployeeUi {
   showStart(): void;
+  /** Ask the employee for the join code IT gave them (never taken from argv or the environment). */
+  askCode(): Promise<string>;
   askParticipant(prompt: ParticipantPrompt): Promise<ParticipantDecision>;
   /** Show the SAS and ask whether the technician reads out the same digits. */
   confirmSas(participantName: string, sasFormatted: string): Promise<boolean>;
