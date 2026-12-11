@@ -228,9 +228,20 @@ export class ShellRunner {
       }
     };
 
+    // The shell is gone, but background jobs it started (`sleep 300 &`) are still in its process group.
+    // Kill the whole tree once, as soon as the shell has exited, so nothing outlives the command
+    // (not after finish, not after revoke, not after the session ends). `setsid`-style escapes remain possible.
+    let treeKilled = false;
+    const reapTree = () => {
+      if (treeKilled) return;
+      treeKilled = true;
+      killTree("SIGKILL");
+    };
+
     const finish = () => {
       if (finished) return;
       finished = true;
+      reapTree();
       clearTimeout(timeout);
       if (killTimer) clearTimeout(killTimer);
       if (drainTimer) clearTimeout(drainTimer);
@@ -273,6 +284,7 @@ export class ShellRunner {
     });
     child.on("exit", (code, signal) => {
       exitInfo = { code, signal };
+      reapTree();
       // A background child can hold stdio open after the shell exits: do not wait forever.
       drainTimer = setTimeout(() => {
         child.stdout?.destroy();

@@ -6,7 +6,7 @@ import type { BannerState, EmployeeUi, ParticipantDecision, ParticipantPrompt, U
 const CAP_TEXT: Record<Exclude<Capability, "view">, (n: string) => string> = {
   chat: (n) => `Chat with ${n}`,
   sysinfo: (n) => `Let ${n} read this PC's system information (hardware, OS, disks, network, users)`,
-  shell: (n) => `Let ${n} run commands AS YOU. They can run any program and read or change any of your files. Every command is written to the audit log, including its text`,
+  shell: (n) => `Let ${n} run commands AS YOU. They can run any program and read or change any of your files. Every command is written to the audit log, including its text. When access ends, what they started is stopped, but a program built to hide from that can survive until you restart the PC`,
   files_push: (n) => `Let ${n} send files to Downloads/T-Assistance`,
   files_pull: (n) => `Let ${n} ask for files from this PC (you approve each file)`,
 };

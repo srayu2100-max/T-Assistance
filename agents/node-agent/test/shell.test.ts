@@ -81,6 +81,36 @@ describe.skipIf(process.platform === "win32")("ShellRunner", () => {
     expect(alive(grandchild)).toBe(false);
   });
 
+  it("kills background jobs left behind by a command that has already finished (review M1)", async () => {
+    const r = new ShellRunner({ home });
+    const x = run(r, "p", "1", "sleep 300 >/dev/null 2>&1 & echo $!");
+    const exit = await x.done;
+    expect(exit.exitCode).toBe(0);
+    const bg = Number(x.out().trim());
+    expect(bg).toBeGreaterThan(1);
+    await new Promise((res) => setTimeout(res, 300));
+    expect(alive(bg)).toBe(false);
+  });
+
+  it("kills a running command and its background job on revoke (killForParticipant) and on end (killAll)", async () => {
+    const r = new ShellRunner({ home, killGraceMs: 100 });
+    const a = run(r, "a", "1", "sleep 300 >/dev/null 2>&1 & echo $!; sleep 60");
+    const b = run(r, "b", "1", "sleep 301 >/dev/null 2>&1 & echo $!; sleep 60");
+    await new Promise((res) => setTimeout(res, 500));
+    const bgA = Number(a.out().trim());
+    const bgB = Number(b.out().trim());
+    expect(alive(bgA) && alive(bgB)).toBe(true);
+    expect(r.killForParticipant("a")).toBe(1);
+    await a.done;
+    await new Promise((res) => setTimeout(res, 300));
+    expect(alive(bgA)).toBe(false);
+    expect(alive(bgB)).toBe(true); // another participant is untouched
+    expect(r.killAll()).toBe(1);
+    await b.done;
+    await new Promise((res) => setTimeout(res, 300));
+    expect(alive(bgB)).toBe(false);
+  });
+
   it("truncates output beyond 1 MiB", async () => {
     const r = new ShellRunner({ home });
     const x = run(r, "p", "1", "head -c 3000000 /dev/zero | tr '\\0' 'a'");

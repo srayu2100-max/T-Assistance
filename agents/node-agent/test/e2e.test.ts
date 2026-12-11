@@ -178,6 +178,35 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(ofType(rig, "shell_command_authorized")).toHaveLength(0);
   });
 
+  it("(M1) a backgrounded child is gone after revoke and after the session ends", async () => {
+    rig = await startRig();
+    const pids: number[] = [];
+    const start = (cmd: string) => {
+      let out = "";
+      const h = rig!.client.exec("sh", cmd, { onOutput: (_s, d) => (out += d) });
+      h.done.catch(() => undefined);
+      return { h, pid: async () => (await until(() => /^\d+/.test(out.trim()), 4000, "pid"), Number(out.trim().split("\n")[0])) };
+    };
+    const a = start("sleep 300 >/dev/null 2>&1 & echo $!; sleep 120");
+    pids.push(await a.pid());
+    expect(alive(pids[0]!)).toBe(true);
+    rig.ui.type({ kind: "revoke", capability: "shell" });
+    await until(() => !alive(pids[0]!), 5000, "background child killed by revoke");
+
+    await a.h.done.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 300)); // let the agent finish its own bookkeeping before the log directory goes
+    // restore shell access with a fresh rig, start a job, then end the session
+    await rig.cleanup();
+    rig = await startRig();
+    const b = start("sleep 301 >/dev/null 2>&1 & echo $!; sleep 120");
+    pids.push(await b.pid());
+    expect(alive(pids[1]!)).toBe(true);
+    rig.ui.type({ kind: "end" });
+    await rig.done;
+    await until(() => !alive(pids[1]!), 5000, "background child killed at session end");
+    await b.h.done.catch(() => undefined);
+  });
+
   it("(h) SAS unconfirmed gives sas_required; confirming enables the operation", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
