@@ -97,7 +97,7 @@ export async function startRig(o: RigOptions = {}): Promise<Rig> {
     await proxy.start();
     base = `http://127.0.0.1:${proxy.port}`;
   }
-  const config = loadAgentConfig({ fileContents: { serverUrl: base, ...o.config }, env: {}, home });
+  const config = loadAgentConfig({ fileContents: { serverUrl: base, ...o.config }, env: { TASSIST_DEV: "1" }, home });
   const ui = new ScriptedUi(o.answers);
   const tech = await TestTech.login(w, o.tech ?? "bob");
   const requested = o.requested ?? ["chat", "sysinfo", "shell", "files_push", "files_pull"];

@@ -110,12 +110,15 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(Buffer.from(r.data).equals(data)).toBe(true);
     expect(r.sha256).toBe(sha(data));
     // The employee saw the real path and size
-    expect(rig.ui.fileRequests[0]?.path.endsWith("report.bin")).toBe(true);
-    expect(rig.ui.fileRequests[0]?.size).toBe(300_000);
+    // asked twice: first about the path as requested (no size, nothing looked up), then with the real path and size
+    expect(rig.ui.fileRequests).toHaveLength(2);
+    expect(rig.ui.fileRequests[0]?.size).toBeUndefined();
+    expect(rig.ui.fileRequests[1]?.path.endsWith("report.bin")).toBe(true);
+    expect(rig.ui.fileRequests[1]?.size).toBe(300_000);
     await until(() => ofType(rig!, "file_pull_finished").length === 1, 3000, "pull audit");
     expect(ofType(rig, "file_pull_authorized")[0]?.detail?.path).toMatch(/report\.bin$/);
 
-    rig.ui.answers.file = () => false;
+    rig.ui.answers.file = (req) => req.size === undefined; // agree to a look, refuse the send
     writeFileSync(join(rig.home, "no.txt"), "secret");
     expect((await rejects(rig.client.pull(join(rig.home, "no.txt")))).code).toBe("declined_by_employee");
     await until(() => ofType(rig!, "file_pull_finished").length === 2, 3000, "declined audit");
@@ -126,7 +129,37 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect((await rejects(rig.client.pull(join(rig.logDir, "agent-log.jsonl")))).code).toBe("unsafe_path");
     mkdirSync(join(rig.home, "dir"));
     expect((await rejects(rig.client.pull(join(rig.home, "dir")))).code).toBe("unsafe_path");
-    expect((await rejects(rig.client.pull(join(rig.home, "missing")))).code).toBe("not_found");
+    // every refusal after the first yes reads the same: missing, directory and agent-owned files are indistinguishable
+    const missing = await rejects(rig.client.pull(join(rig.home, "missing")));
+    expect(missing.code).toBe("unsafe_path");
+    expect(missing.message).toBe("That file cannot be sent");
+  });
+
+  it("(M3) a pull touches nothing before the employee says yes, and gives one generic answer for missing, forbidden and absent files", async () => {
+    rig = await startRig();
+    writeFileSync(join(rig.home, "exists.txt"), "x");
+    const asked: string[] = [];
+    // The employee declines the first question: the technician must not be able to tell the two files apart.
+    rig.ui.answers.file = (req) => (asked.push(String(req.size)), false);
+    const a = await rejects(rig.client.pull(join(rig.home, "exists.txt")));
+    const b = await rejects(rig.client.pull(join(rig.home, "does-not-exist.txt")));
+    expect(a.code).toBe("declined_by_employee");
+    expect(b.code).toBe("declined_by_employee");
+    expect(a.message).toBe(b.message);
+    expect(asked).toEqual(["undefined", "undefined"]);
+    // and after approval of the first question the refusal is generic too
+    rig.ui.answers.file = (req) => req.size === undefined;
+    const c = await rejects(rig.client.pull(join(rig.home, "does-not-exist.txt")));
+    expect([c.code, c.message]).toEqual(["unsafe_path", "That file cannot be sent"]);
+  });
+
+  it("(M3) UNC, device and drive-relative paths are refused before the employee is even asked", async () => {
+    rig = await startRig();
+    for (const p of ["\\\\attacker\\share\\x", "//attacker/share/x", "\\\\?\\UNC\\attacker\\s\\x", "\\\\.\\PhysicalDrive0", "C:secret.txt", "\\\\host@SSL\\x"]) {
+      const e = await rejects(rig.client.pull(p));
+      expect([e.code, e.message]).toEqual(["unsafe_path", "That file cannot be sent"]);
+    }
+    expect(rig.ui.fileRequests).toHaveLength(0);
   });
 
   it("(e) revoking shell while sleep 30 runs kills it; the next exec gets not_granted without reaching the server", async () => {
@@ -345,7 +378,7 @@ describe("agent end to end: declined and bad codes", () => {
     const ui = new ScriptedUi({ participant: () => ({ granted: null, askEachCommand: false }) });
     const tech = await TestTech.login(w, "bob");
     const sess = await tech.createSession(["chat", "shell"]);
-    const s = new AgentSession({ config: loadAgentConfig({ fileContents: { serverUrl: w.base }, env: {}, home: dir }), ui, home: dir, log: new LocalLog(join(dir, "l")), rtc });
+    const s = new AgentSession({ config: loadAgentConfig({ fileContents: { serverUrl: w.base }, env: { TASSIST_DEV: "1" }, home: dir }), ui, home: dir, log: new LocalLog(join(dir, "l")), rtc });
     const r = await s.run(sess.code);
     expect(r.reason).toBe("server");
     expect(w.h.audit.types()).toContain("consent_declined");
@@ -365,7 +398,7 @@ describe("agent end to end: declined and bad codes", () => {
     const { tmpdir } = await import("node:os");
     const dir = mkdtempSync(join(tmpdir(), "ta-bad-"));
     const ui = new ScriptedUi();
-    const s = new AgentSession({ config: loadAgentConfig({ fileContents: { serverUrl: w.base }, env: {}, home: dir }), ui, home: dir, log: new LocalLog(join(dir, "l")), rtc });
+    const s = new AgentSession({ config: loadAgentConfig({ fileContents: { serverUrl: w.base }, env: { TASSIST_DEV: "1" }, home: dir }), ui, home: dir, log: new LocalLog(join(dir, "l")), rtc });
     const r = await s.run("123456789");
     expect(r.reason).toBe("error");
     expect(ui.noticeText()).toMatch(/not valid/);

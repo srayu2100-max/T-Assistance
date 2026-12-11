@@ -174,11 +174,17 @@ export class TerminalUi implements EmployeeUi {
     return a === "" ? null : a;
   }
 
-  async approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean> {
+  async approveFile(req: { participantName: string; path: string; size?: number }): Promise<boolean> {
     this.write("");
+    if (req.size === undefined) {
+      // First question: nothing on this computer has been looked at yet.
+      this.write(`${this.s(req.participantName)} asks for a file from your computer:`);
+      this.write(`  ${this.s(req.path)}`);
+      return this.yesNo("Let the agent look for it? (nothing is sent yet; you will be asked again with the details)");
+    }
     this.write(`${this.s(req.participantName)} wants to take this file from your computer:`);
     this.write(`  ${this.s(req.path)}  (${formatBytes(req.size)})`);
-    return this.yesNo("Allow this one file?");
+    return this.yesNo("Send this one file?");
   }
 
   async approveCommand(req: { participantName: string; shell: string; command: string }): Promise<boolean> {

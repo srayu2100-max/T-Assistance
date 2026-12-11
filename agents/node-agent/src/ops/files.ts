@@ -240,6 +240,27 @@ function expandHome(p: string, home: string): string {
 }
 
 /**
+ * Purely textual vetting of a requested pull path. It runs BEFORE anything touches the filesystem and before
+ * the employee is asked, so a hostile path can neither reach a network share (a Windows UNC path makes the
+ * OS send the user's NTLM response to the named host) nor probe what exists. Refused on every platform:
+ * `\\host\share`, `//host/share`, `\\?\` and `\\.\` (device and long-path namespaces), drive-relative
+ * `C:foo`, NUL, and, on Windows, `:` anywhere but the drive letter (alternate data streams).
+ */
+export function vetRequestedPath(raw: string, platform: NodeJS.Platform = process.platform): string {
+  const refuse = (): never => {
+    throw new FileError("unsafe_path", "That file cannot be sent");
+  };
+  if (raw.length === 0 || raw.length > LIMITS.pathChars || raw.includes("\0")) return refuse();
+  const p = raw.trim();
+  if (p.startsWith("\\") || p.startsWith("//")) return refuse();
+  if (/^[\\/]{2}/.test(p)) return refuse();
+  if (p.includes("\\\\?\\") || p.includes("\\\\.\\") || p.includes("//?/") || p.includes("//./") || /[\\/]{2}[?.][\\/]/.test(p)) return refuse();
+  if (/^[A-Za-z]:/.test(p) && !/^[A-Za-z]:[\\/]/.test(p)) return refuse(); // "C:foo" is relative to a per-drive cwd
+  if (platform === "win32" && p.slice(2).includes(":")) return refuse();
+  return p;
+}
+
+/**
  * Resolve and vet a path the technician asked for (design 6.6 item 43). Done
  * BEFORE the employee is asked, so the prompt shows the real path and size.
  */

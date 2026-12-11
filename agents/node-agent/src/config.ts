@@ -11,6 +11,8 @@ export class ConfigError extends Error {
 }
 
 export interface AgentConfig {
+  /** True only for a development run (see isDevMode); false is the default everywhere else. */
+  dev: boolean;
   /** Base URL of the session service, e.g. https://support.example.internal */
   serverUrl: string;
   requireSas: boolean;
@@ -30,7 +32,18 @@ export interface LoadConfigOptions {
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
-/** Throws unless the URL is https, or http to a loopback host outside production. */
+/**
+ * Development mode is OFF unless `TASSIST_DEV=1` is set, and it is never honoured when NODE_ENV=production.
+ * The employee's NODE_ENV is NOT what makes the agent safe: an employee starts the agent without setting
+ * anything, and that must give the strict behaviour. Dev mode exists for developers only, and even then it
+ * only talks to a loopback server (see validateServerUrl), so setting the variable can never point the
+ * agent at someone else's server. IT does not ship or document the variable for employees.
+ */
+export function isDevMode(env: Record<string, string | undefined> = process.env): boolean {
+  return env.TASSIST_DEV === "1" && env.NODE_ENV !== "production";
+}
+
+/** Throws unless the URL is https; in development mode only loopback hosts are allowed (http or https). */
 export function validateServerUrl(raw: string, production: boolean): URL {
   let u: URL;
   try {
@@ -39,22 +52,24 @@ export function validateServerUrl(raw: string, production: boolean): URL {
     throw new ConfigError(`serverUrl is not a valid URL: ${raw}`);
   }
   if (u.username || u.password) throw new ConfigError("serverUrl must not contain credentials");
+  if (!production && !LOOPBACK.has(u.hostname)) throw new ConfigError("development mode only talks to localhost, 127.0.0.1 or ::1");
   if (u.protocol === "https:") return u;
   if (u.protocol === "http:") {
-    if (production) throw new ConfigError("serverUrl must be https in production");
-    if (!LOOPBACK.has(u.hostname)) throw new ConfigError("http:// is only allowed for localhost, 127.0.0.1 or ::1");
+    if (production) throw new ConfigError("serverUrl must be https");
     return u;
   }
   throw new ConfigError("serverUrl must use https");
 }
 
 /**
- * Load agent.config.json (installed by IT next to the agent). TASSIST_SERVER_URL
- * may override the server only outside production; in production its presence is an error.
+ * Load agent.config.json (installed by IT next to the agent). Production is the default: TASSIST_SERVER_URL,
+ * requireSas:false and http:// are refused unless development mode is on explicitly (isDevMode), and dev
+ * mode itself only allows loopback servers.
  */
 export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
   const env = opts.env ?? process.env;
-  const production = env.NODE_ENV === "production";
+  const dev = isDevMode(env);
+  const production = !dev;
   let file: Record<string, unknown> = {};
   if (opts.fileContents !== undefined) {
     file = opts.fileContents as Record<string, unknown>;
@@ -72,7 +87,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
   let serverUrl = typeof file.serverUrl === "string" ? file.serverUrl : "";
   const override = env.TASSIST_SERVER_URL;
   if (override) {
-    if (production) throw new ConfigError("TASSIST_SERVER_URL is not honoured in production; set serverUrl in agent.config.json");
+    if (production) throw new ConfigError("TASSIST_SERVER_URL is not accepted; set serverUrl in agent.config.json (IT installs it next to the agent)");
     serverUrl = override;
   }
   if (!serverUrl) throw new ConfigError("serverUrl is not configured");
@@ -80,7 +95,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
 
   const requireSas = file.requireSas === undefined ? true : file.requireSas;
   if (typeof requireSas !== "boolean") throw new ConfigError("requireSas must be true or false");
-  if (production && requireSas === false) throw new ConfigError("requireSas cannot be disabled in production");
+  if (production && requireSas === false) throw new ConfigError("requireSas cannot be disabled");
 
   const maxFileBytes = file.maxFileBytes === undefined ? LIMITS.defaultMaxFileBytes : file.maxFileBytes;
   if (typeof maxFileBytes !== "number" || !Number.isInteger(maxFileBytes) || maxFileBytes < 1 || maxFileBytes > LIMITS.hardMaxFileBytes) {
@@ -95,7 +110,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     if (!(dir === home || dir.startsWith(home + sep)) || dir === home) throw new ConfigError("downloadDir must be inside the user's home directory");
     downloadDir = dir;
   }
-  return { serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), requireSas, maxFileBytes, downloadDir };
+  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), requireSas, maxFileBytes, downloadDir };
 }
 
 /** ws(s):// URL of the signaling endpoint. */
@@ -105,4 +120,17 @@ export function signalUrl(serverUrl: string): string {
 
 export function defaultDownloadDir(home: string): string {
   return join(home, "Downloads", "T-Assistance");
+}
+
+/**
+ * Which config file to read. `--config <path>` is a development convenience: it is refused unless development
+ * mode is on, so an employee cannot be talked into pointing the agent at a file someone else prepared.
+ */
+export function chooseConfigFile(argv: readonly string[], env: Record<string, string | undefined>, defaultFile: string): string {
+  const i = argv.indexOf("--config");
+  if (i < 0) return defaultFile;
+  if (!isDevMode(env)) throw new ConfigError("--config is not accepted; IT installs agent.config.json next to the agent.");
+  const f = argv[i + 1];
+  if (!f) throw new ConfigError("--config needs a file path");
+  return f;
 }

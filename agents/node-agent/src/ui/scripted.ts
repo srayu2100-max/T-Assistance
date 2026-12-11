@@ -12,7 +12,7 @@ export interface ScriptedAnswers {
   participant?: (p: ParticipantPrompt) => ParticipantDecision | Promise<ParticipantDecision>;
   /** What the employee types for the security code; default: whatever `sasSource` returns. */
   sas?: (name: string) => string | null | Promise<string | null>;
-  file?: (req: { participantName: string; path: string; size: number }) => boolean | Promise<boolean>;
+  file?: (req: { participantName: string; path: string; size?: number }) => boolean | Promise<boolean>;
   command?: (req: { participantName: string; shell: ShellKind; command: string }) => boolean | Promise<boolean>;
 }
 
@@ -23,7 +23,7 @@ export class ScriptedUi implements EmployeeUi {
   readonly sasPrompts: string[] = [];
   /** Stands in for the technician reading the code aloud. */
   sasSource?: () => string | null | Promise<string | null>;
-  readonly fileRequests: Array<{ participantName: string; path: string; size: number }> = [];
+  readonly fileRequests: Array<{ participantName: string; path: string; size?: number }> = [];
   readonly commandRequests: Array<{ participantName: string; shell: ShellKind; command: string }> = [];
   readonly notices: UiNotice[] = [];
   readonly banners: BannerState[] = [];
@@ -49,7 +49,7 @@ export class ScriptedUi implements EmployeeUi {
     if (this.answers.sas) return this.answers.sas(name);
     return this.sasSource?.() ?? null;
   }
-  async approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean> {
+  async approveFile(req: { participantName: string; path: string; size?: number }): Promise<boolean> {
     this.fileRequests.push(req);
     return this.answers.file ? this.answers.file(req) : true;
   }

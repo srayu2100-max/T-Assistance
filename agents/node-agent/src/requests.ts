@@ -17,7 +17,7 @@ import {
 } from "@t-assistance/protocol";
 import type { AgentConfig } from "./config.js";
 import type { LocalLog } from "./locallog.js";
-import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, type PullPrepared } from "./ops/files.js";
+import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, vetRequestedPath, type PullPrepared } from "./ops/files.js";
 import type { ShellRunner } from "./ops/shell.js";
 import type { Peer } from "./peer.js";
 import type { AgentPolicy } from "./policy.js";
@@ -420,13 +420,41 @@ export class RequestHandler {
     if (typeof release === "string") return this.denied(pid, "files_pull", release, { id });
     const transferId = randomUUID();
     const opId = randomUUID();
+    // One generic answer for every refusal before the employee has approved the exact file, so a technician
+    // learns nothing about what exists, what is readable or how large it is without the employee saying yes.
+    const generic = (why: string) => {
+      release();
+      // The real reason stays in the employee's local log; the technician gets the same words every time.
+      this.h.log.append({ type: "op_refused", participantId: pid, outcome: "denied", detail: { capability: "files_pull", code: "unsafe_path", reason: why } });
+      this.error(pid, "unsafe_path", { id }, "That file cannot be sent");
+    };
+    // 1. Text-only checks: no filesystem access at all (UNC, device and drive-relative paths stop here).
+    let candidate: string;
+    try {
+      candidate = vetRequestedPath(path, this.h.platform);
+    } catch {
+      return generic("path_form");
+    }
+    // 2. The employee is asked about the path as requested, before anything is looked up.
+    const askedFirst = await this.h.ui.approveFile({ participantName: this.h.nameOf(pid), path: sanitizeForDisplay(candidate, 1000) });
+    const g1 = this.gate(pid, "files_pull");
+    if (!g1.ok) {
+      release();
+      return this.denied(pid, "files_pull", g1.code, { id });
+    }
+    if (!askedFirst) {
+      release();
+      this.h.log.append({ type: "file_pull_declined", participantId: pid, outcome: "denied", detail: { stage: "request" } });
+      return this.error(pid, "declined_by_employee", { id });
+    }
+    // 3. Only now resolve, vet and hash the file.
     let prepared: PullPrepared;
     try {
-      prepared = await preparePull(path, { home: this.h.home, maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
+      prepared = await preparePull(candidate, { home: this.h.home, maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
     } catch (err) {
-      release();
-      return this.denied(pid, "files_pull", err instanceof FileError ? err.code : "internal", { id });
+      return generic(err instanceof FileError ? err.code : "internal");
     }
+    // 4. The employee sees the real path and size before anything is sent.
     const approved = await this.h.ui.approveFile({ participantName: this.h.nameOf(pid), path: sanitizeForDisplay(prepared.resolvedPath, 1000), size: prepared.size });
     const summary = { op: "file.pull" as const, path: prepared.resolvedPath, size: prepared.size, sha256: prepared.sha256 };
     const g2 = this.gate(pid, "files_pull");

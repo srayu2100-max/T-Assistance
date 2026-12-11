@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LIMITS } from "@t-assistance/protocol";
-import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName } from "../src/ops/files.js";
+import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, vetRequestedPath } from "../src/ops/files.js";
 
 let home: string;
 beforeEach(() => {
@@ -215,5 +215,46 @@ describe("TransferLimiter", () => {
     expect(l.count).toBe(1);
     expect(typeof l.acquire("b", "push")).toBe("function");
     void LIMITS;
+  });
+});
+
+describe("vetRequestedPath (review M3)", () => {
+  const bad = [
+    "\\\\server\\share\\f.txt",
+    "//server/share/f.txt",
+    "\\\\?\\C:\\f.txt",
+    "\\\\?\\UNC\\server\\share\\f",
+    "\\\\.\\PhysicalDrive0",
+    "//?/C:/f.txt",
+    "//./pipe/x",
+    "\\\\server@SSL\\share",
+    "  \\\\server\\share",
+    "C:f.txt",
+    "d:",
+    "\\f.txt",
+    "",
+    "a\0b",
+    "x".repeat(LIMITS.pathChars + 1),
+  ];
+  it.each(bad)("refuses %j on every platform", (p) => {
+    for (const platform of ["linux", "win32", "darwin"] as const) expect(() => vetRequestedPath(p, platform)).toThrow(FileError);
+  });
+  it("refuses alternate data streams on Windows only", () => {
+    expect(() => vetRequestedPath("C:\\Users\\a\\f.txt:secret", "win32")).toThrow(FileError);
+    expect(vetRequestedPath("/home/a/f:txt", "linux")).toBe("/home/a/f:txt");
+  });
+  it("lets ordinary paths through unchanged", () => {
+    for (const p of ["~/doc.txt", "/home/a/b.txt", "C:\\Users\\a\\b.txt", "C:/Users/a/b.txt", "docs/b.txt", "relative"]) expect(vetRequestedPath(p, "win32")).toBe(p);
+  });
+  it("uses one error for every refusal", () => {
+    const msgs = new Set<string>();
+    for (const p of bad) {
+      try {
+        vetRequestedPath(p, "linux");
+      } catch (e) {
+        msgs.add((e as FileError).message + "/" + (e as FileError).code);
+      }
+    }
+    expect([...msgs]).toEqual(["That file cannot be sent/unsafe_path"]);
   });
 });

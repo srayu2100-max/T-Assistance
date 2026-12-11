@@ -49,7 +49,11 @@ export interface EmployeeUi {
    * Resolves to the typed text, or null if nothing was entered.
    */
   enterSas(participantName: string): Promise<string | null>;
-  approveFile(req: { participantName: string; path: string; size: number }): Promise<boolean>;
+  /**
+   * Asked twice for one pull: first with only the path as requested (nothing has been looked up yet, `size` is
+   * undefined), then with the resolved path and size before anything is sent.
+   */
+  approveFile(req: { participantName: string; path: string; size?: number }): Promise<boolean>;
   approveCommand(req: { participantName: string; shell: ShellKind; command: string }): Promise<boolean>;
   notify(notice: UiNotice): void;
   showBanner(state: BannerState): void;
