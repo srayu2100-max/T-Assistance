@@ -244,10 +244,10 @@ export async function connectedSession(
   await epWs.waitFor("participant_request");
   epWs.send({ type: "consent", participantId: s.participantId, granted: consent });
   const techWs = await tech.connectOk(s.sessionId);
-  await techWs.waitFor((m) => m.type === "session" && m.session.status === "connected");
+  await techWs.waitFor((m) => m.session?.status === "connected");
   if (opts.sas !== false) {
     epWs.send({ type: "sas_result", participantId: s.participantId, matched: true });
-    await techWs.waitFor((m) => m.type === "session" && m.session.participants.some((p: Msg) => p.sasConfirmed));
+    await techWs.waitFor((m) => m.session?.participants.some((p: Msg) => p.sasConfirmed));
   }
   return { tech, ep, epWs, techWs, ...s };
 }
