@@ -101,7 +101,8 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         banner: Box::new(AlwaysVisibleBanner { events }),
         perms: Box::new(GrantedPerms),
         encoders: vec!["jpeg"],
-        h264: crate::encode::h264_provider(),
+        h264: std::sync::Arc::new(crate::h264::NoH264("Linux has no OS H.264 encoder (development build)".into())),
+        unsupported: None,
         features: vec!["screen", "input", "banner", "permissions", "synthetic"],
     }
 }

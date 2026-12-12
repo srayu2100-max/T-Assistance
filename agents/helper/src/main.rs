@@ -6,6 +6,7 @@ mod cmdline;
 mod banner;
 mod desk;
 mod encode;
+mod h264;
 #[cfg(windows)]
 mod job_win;
 mod keymap;

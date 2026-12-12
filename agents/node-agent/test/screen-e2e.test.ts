@@ -114,6 +114,19 @@ describe("screen and input end to end (fake helper)", () => {
     for (const f of frames.slice(0, 10)) expect(Buffer.compare(Buffer.from(f.data), JPEG)).toBe(0);
   });
 
+  it("(j) when the helper has no OS H.264 encoder, the employee's own log says why and JPEG streams", async () => {
+    const s = await screenRig({ FAKE_HELPER_MODE: "noh264", FAKE_HELPER_CODEC: "jpeg", FAKE_HELPER_H264_WHY: "the Media Foundation H.264 encoder is not installed (Windows N edition)" });
+    const started = await s.rig.client.startScreen({ codecs: ["h264", "jpeg"] });
+    expect(started.codec).toBe("jpeg");
+    const local = readFileSync(join(s.rig.logDir, "agent-log.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type?: string; detail?: { reason?: string } });
+    const entry = local.find((l) => l.type === "h264_unavailable");
+    expect(entry?.detail?.reason).toContain("Windows N edition");
+    s.rig.client.stopScreen();
+  });
+
   it("(i) audit: screen_view_authorized comes before the first frame; finished carries frames, duration and who stopped", async () => {
     const s = await screenRig();
     let first = -1;

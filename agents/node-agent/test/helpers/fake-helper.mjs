@@ -12,6 +12,8 @@
 //   badvideo       answers hello, then sends a video frame with an unknown codec
 //   badjson        answers hello, then sends kind 1 with bytes that are not JSON
 //   hugejson       answers hello, then declares a 70 KiB JSON frame
+//   nomac          answers hello with the os_unsupported error (macOS below 13.3), then exits
+//   noh264         like normal, but hello carries h264Unavailable (FAKE_HELPER_H264_WHY) and encoders are only jpeg
 //   nobanner       like normal, but never confirms the banner (banner.shown)
 //
 // Screen (normal mode): banner.show -> banner.shown; capture.start needs the banner, answers capture.started (64x64,
@@ -85,7 +87,13 @@ if (process.argv[2] === "job") {
     if (mode === "silent") return;
     if (msg.t === "hello") {
       hellos++;
-      out(json({ t: "hello", version: mode === "badversion" ? 99 : 1, platform: "linux", encoders: (process.env.FAKE_HELPER_ENCODERS ?? "h264,jpeg").split(","), features: [] }));
+      if (mode === "nomac") {
+        out(json({ t: "error", code: "os_unsupported", message: "T-Assistance needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it." }));
+        setTimeout(() => process.exit(0), 20);
+        return;
+      }
+      const noH264 = mode === "noh264";
+      out(json({ t: "hello", version: mode === "badversion" ? 99 : 1, platform: "linux", encoders: noH264 ? ["jpeg"] : (process.env.FAKE_HELPER_ENCODERS ?? "h264,jpeg").split(","), features: [], ...(noH264 ? { h264Unavailable: process.env.FAKE_HELPER_H264_WHY ?? "no encoder" } : {}) }));
       // The bad output comes a moment after the hello, in its own chunk, so the handshake itself succeeds.
       setTimeout(() => {
         if (mode === "badschema") out(json({ t: "banner.button", name: "explode" }));

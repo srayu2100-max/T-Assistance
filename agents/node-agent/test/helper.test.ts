@@ -232,6 +232,30 @@ describe("HelperClient with the fake helper", () => {
     }
   });
 
+  it("carries the reason H.264 is unavailable from hello, and none when it works", async () => {
+    const a = make("noh264");
+    const hello = await a.client.start();
+    expect(hello.encoders).toEqual(["jpeg"]);
+    expect(hello.h264Unavailable).toBe("no encoder");
+    await a.client.stop();
+    const b = make("normal");
+    expect((await b.client.start()).h264Unavailable).toBeUndefined();
+    await b.client.stop();
+    expect(() => parseHelperMessage({ t: "hello", version: 1, platform: "windows", encoders: ["jpeg"], features: [], h264Unavailable: 5 })).toThrow(HelperProtocolError);
+    expect(() => parseHelperMessage({ t: "hello", version: 1, platform: "windows", encoders: ["jpeg"], features: [], h264Unavailable: "x".repeat(201) })).toThrow(HelperProtocolError);
+  });
+
+  it("says why when the helper refuses to start (macOS below 13.3)", async () => {
+    const { client } = make("nomac", { startTimeoutMs: 800 });
+    const err = await client.start().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(HelperStartError);
+    expect((err as Error).message).toContain("os_unsupported");
+    expect((err as Error).message).toContain("macOS 13.3 or newer");
+  });
+
   it("fails to start when the binary does not exist", async () => {
     const client = new HelperClient({ helperPath: join(dir, "missing", "ta-helper") });
     await expect(client.start()).rejects.toThrow(HelperStartError);

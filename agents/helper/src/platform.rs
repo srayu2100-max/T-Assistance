@@ -153,8 +153,12 @@ pub struct Platform {
     pub banner: Box<dyn Banner>,
     pub perms: Box<dyn Perms>,
     pub encoders: Vec<&'static str>,
-    /// Where H.264 comes from, if anywhere; the desk advertises `h264` only when it loads.
-    pub h264: Option<crate::encode::H264Provider>,
+    /// The OS H.264 encoder (Media Foundation, VideoToolbox), or `NoH264` with the reason. The desk advertises `h264`
+    /// only when `availability()` is Ok and says why in `hello` otherwise.
+    pub h264: crate::h264::H264Provider,
+    /// Set when this OS version is below the minimum (macOS 13.3): the helper answers `hello` with this text as an
+    /// error and exits.
+    pub unsupported: Option<String>,
     pub features: Vec<&'static str>,
 }
 
@@ -174,5 +178,36 @@ pub fn native(events: std::sync::mpsc::Sender<BannerEvent>) -> Platform {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         crate::synthetic::platform(events)
+    }
+}
+
+/// The oldest macOS this helper supports (design 8: WebCodecs H.264 and ScreenCaptureKit need it; the technician app
+/// refuses older systems too). Below it the helper answers `hello` with an `os_unsupported` error.
+pub const MIN_MACOS: (u64, u64, u64) = (13, 3, 0);
+
+/// `None` when `version` (major, minor, patch) is supported, else the sentence to show.
+pub fn macos_refusal(version: (u64, u64, u64)) -> Option<String> {
+    if version >= MIN_MACOS {
+        return None;
+    }
+    Some(format!(
+        "T-Assistance needs macOS {}.{} or newer for screen sharing; this Mac has macOS {}.{}.{}. Update macOS to use it.",
+        MIN_MACOS.0, MIN_MACOS.1, version.0, version.1, version.2
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_below_13_3_is_refused_with_both_versions_in_the_message() {
+        for v in [(12, 7, 6), (13, 0, 0), (13, 2, 1), (10, 15, 7)] {
+            let m = macos_refusal(v).unwrap_or_else(|| panic!("{v:?} must be refused"));
+            assert!(m.contains("macOS 13.3 or newer") && m.contains(&format!("{}.{}.{}", v.0, v.1, v.2)), "{m}");
+        }
+        for v in [(13, 3, 0), (13, 3, 1), (13, 4, 0), (14, 0, 0), (15, 2, 0)] {
+            assert_eq!(macos_refusal(v), None, "{v:?}");
+        }
     }
 }

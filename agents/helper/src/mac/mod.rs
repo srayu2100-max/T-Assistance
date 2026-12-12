@@ -7,6 +7,7 @@ mod capture;
 mod cg;
 mod input;
 mod sck;
+mod vt;
 
 pub use banner::run_main_loop;
 
@@ -40,6 +41,14 @@ impl Perms for MacPerms {
     }
 }
 
+/// The macOS version this process runs on, checked against the minimum. (ScreenCaptureKit is linked strongly, so on
+/// macOS older than 12.3 the system refuses to start the helper at all; `LSMinimumSystemVersion` in the app's plist
+/// covers that. From 12.3 to 13.2 the helper starts and says why it will not work.)
+fn os_unsupported() -> Option<String> {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    macos_refusal((v.majorVersion as u64, v.minorVersion as u64, v.patchVersion as u64))
+}
+
 pub fn platform(events: Sender<BannerEvent>) -> Platform {
     Platform {
         name: "macos",
@@ -48,7 +57,8 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         banner: Box::new(banner::PanelBanner::new(events)),
         perms: Box::new(MacPerms),
         encoders: vec!["jpeg"],
-        h264: crate::encode::h264_provider(),
+        h264: std::sync::Arc::new(vt::VtFactory),
+        unsupported: os_unsupported(),
         features: vec!["screen", "input", "banner", "permissions", "coregraphics"],
     }
 }

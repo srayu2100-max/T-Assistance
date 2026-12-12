@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { isAbsolute, win32 } from "node:path";
-import { LIMITS } from "@t-assistance/protocol";
+import { LIMITS, sanitizeForLog } from "@t-assistance/protocol";
 import { childEnv } from "./ops/shell.js";
 
 /**
@@ -174,6 +174,8 @@ export interface HelperHello {
   platform: "windows" | "macos" | "linux";
   encoders: string[];
   features: string[];
+  /** Why the OS H.264 encoder is not used (Windows N edition, no encoder on this Mac, ...). Absent when H.264 works. */
+  h264Unavailable?: string;
 }
 
 export type HelperMessage =
@@ -208,7 +210,8 @@ export function parseHelperMessage(v: unknown): HelperMessage {
     case "hello":
       if (!isNat(v.version, 1_000_000) || !(v.platform === "windows" || v.platform === "macos" || v.platform === "linux")) return bad("bad hello");
       if (!isStrList(v.encoders, 16, 32) || !isStrList(v.features, 64, 64)) return bad("bad hello lists");
-      return { t: "hello", version: v.version, platform: v.platform, encoders: v.encoders, features: v.features };
+      if (v.h264Unavailable !== undefined && !isStr(v.h264Unavailable, 200)) return bad("bad hello h264Unavailable");
+      return { t: "hello", version: v.version, platform: v.platform, encoders: v.encoders, features: v.features, ...(v.h264Unavailable !== undefined ? { h264Unavailable: v.h264Unavailable } : {}) };
     case "displays":
       if (!Array.isArray(v.list) || v.list.length > 16) return bad("bad displays");
       // Only the known fields are copied, each checked against the protocol limits (M2 review L4).
@@ -451,13 +454,13 @@ export class HelperClient {
             if (!greeted) {
               if (f.kind !== KIND_JSON) throw new HelperProtocolError("the helper did not start with hello");
               const m = parseHelperMessage(parseJson(f.payload));
-              if (m.t === "error") return fail(`the helper refused to start: ${m.code}`);
+              if (m.t === "error") return fail(`the helper refused to start: ${m.code}: ${sanitizeForLog(m.message, 200)}`);
               if (m.t !== "hello") throw new HelperProtocolError("the helper did not start with hello");
               if (m.version !== HELPER_PROTOCOL_VERSION) return fail(`the helper speaks protocol ${m.version}, not ${HELPER_PROTOCOL_VERSION}`);
               greeted = true;
               settled = true;
               clearTimeout(timer);
-              resolve({ version: m.version, platform: m.platform, encoders: m.encoders, features: m.features });
+              resolve({ version: m.version, platform: m.platform, encoders: m.encoders, features: m.features, ...(m.h264Unavailable !== undefined ? { h264Unavailable: m.h264Unavailable } : {}) });
             } else if (f.kind === KIND_VIDEO) {
               this.o.onVideo?.(parseVideoFrame(f.payload));
             } else {

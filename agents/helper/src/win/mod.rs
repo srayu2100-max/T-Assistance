@@ -5,6 +5,7 @@
 mod banner;
 mod capture;
 mod input;
+mod mf;
 
 use crate::platform::*;
 use std::sync::mpsc::Sender;
@@ -34,7 +35,8 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         banner: Box::new(banner::WindowBanner::new(events)),
         perms: Box::new(GrantedPerms),
         encoders: vec!["jpeg"],
-        h264: crate::encode::h264_provider(),
+        h264: std::sync::Arc::new(mf::MfFactory),
+        unsupported: None,
         features: vec!["screen", "input", "banner", "permissions", "gdi"],
     }
 }

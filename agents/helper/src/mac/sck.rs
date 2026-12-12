@@ -11,7 +11,7 @@ use objc2::runtime::AnyClass;
 use objc2::AnyThread;
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSArray, NSError};
-use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
+use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -32,8 +32,19 @@ unsafe impl<T> Send for Sendable<T> {}
 
 #[derive(Default)]
 pub struct Sck {
-    cache: Option<(Instant, Vec<(u32, Sendable<Retained<SCDisplay>>)>)>,
+    cache: Option<Cache>,
 }
+
+struct Cache {
+    at: Instant,
+    displays: Vec<(u32, Sendable<Retained<SCDisplay>>)>,
+    /// This process as ScreenCaptureKit knows it. Excluding the application leaves out every window it owns, the
+    /// banner included, also one that is created after the list was read. None while it owns no window.
+    own: Option<Sendable<Retained<SCRunningApplication>>>,
+}
+
+/// Read again this soon when the list did not yet have our own application (the banner was not on screen yet).
+const OWN_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -43,8 +54,8 @@ pub enum SckError {
     Failed(String),
 }
 
-fn shareable_displays() -> Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, SckError> {
-    let (tx, rx) = mpsc::channel::<Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, Option<isize>>>();
+fn shareable() -> Result<Cache, SckError> {
+    let (tx, rx) = mpsc::channel::<Result<Cache, Option<isize>>>();
     let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         let out = if content.is_null() {
             // Safety: when not null, the system passes a valid error for the duration of the call.
@@ -52,7 +63,10 @@ fn shareable_displays() -> Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, Sck
         } else {
             // Safety: the system passes a valid object for the duration of the call.
             let list: Retained<NSArray<SCDisplay>> = unsafe { (*content).displays() };
-            Ok(list.iter().map(|d| (unsafe { d.displayID() }, Sendable(d))).collect())
+            let apps: Retained<NSArray<SCRunningApplication>> = unsafe { (*content).applications() };
+            let me = std::process::id() as i32;
+            let own = apps.iter().find(|a| unsafe { a.processID() } == me).map(Sendable);
+            Ok(Cache { at: Instant::now(), displays: list.iter().map(|d| (unsafe { d.displayID() }, Sendable(d))).collect(), own })
         };
         let _ = tx.send(out);
     });
@@ -74,17 +88,23 @@ fn shareable_displays() -> Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, Sck
 
 impl Sck {
     fn display(&mut self, cg_id: u32) -> Result<&Retained<SCDisplay>, SckError> {
-        let stale = self.cache.as_ref().map(|(t, v)| t.elapsed() > Duration::from_secs(5) || !v.iter().any(|(id, _)| *id == cg_id)).unwrap_or(true);
+        let stale = self.cache.as_ref().map(|c| c.at.elapsed() > Duration::from_secs(5) || !c.displays.iter().any(|(id, _)| *id == cg_id) || (c.own.is_none() && c.at.elapsed() > OWN_RETRY)).unwrap_or(true);
         if stale {
-            self.cache = Some((Instant::now(), shareable_displays()?));
+            self.cache = Some(shareable()?);
         }
-        let (_, v) = self.cache.as_ref().ok_or_else(|| SckError::Failed("no displays".into()))?;
-        v.iter().find(|(id, _)| *id == cg_id).map(|(_, d)| &d.0).ok_or_else(|| SckError::Failed("the display is gone".into()))
+        let c = self.cache.as_ref().ok_or_else(|| SckError::Failed("no displays".into()))?;
+        c.displays.iter().find(|(id, _)| *id == cg_id).map(|(_, d)| &d.0).ok_or_else(|| SckError::Failed("the display is gone".into()))
+    }
+
+    /// Our own application, to keep out of the frames.
+    fn own_app(&self) -> Option<Retained<SCRunningApplication>> {
+        self.cache.as_ref().and_then(|c| c.own.as_ref()).map(|a| a.0.clone())
     }
 
     /// One screenshot at the display's pixel size, as tightly packed B, G, R, A.
     pub fn grab(&mut self, cg_id: u32, w_px: u32, h_px: u32) -> Result<(u32, u32, Vec<u8>), SckError> {
         let display = self.display(cg_id)?.clone();
+        let own = self.own_app();
         let (tx, rx) = mpsc::channel::<Result<(u32, u32, Vec<u8>), String>>();
         let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
             let r = if img.is_null() {
@@ -99,7 +119,13 @@ impl Sck {
             let _ = tx.send(r);
         });
         unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new());
+            // Our own windows (the banner) are never part of what the technician sees, whatever `sharingType` does on
+            // this macOS release (review M5).
+            let excluded: Retained<NSArray<SCRunningApplication>> = match &own {
+                Some(app) => NSArray::from_retained_slice(std::slice::from_ref(app)),
+                None => NSArray::new(),
+            };
+            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), &display, &excluded, &NSArray::new());
             let config = SCStreamConfiguration::new();
             config.setWidth(w_px as usize);
             config.setHeight(h_px as usize);

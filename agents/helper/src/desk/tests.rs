@@ -76,10 +76,11 @@ struct FakeCapture {
     fail: Option<CaptureError>,
     /// Grabs numbered from..to (counting from 0) fail with SecureDesktop.
     secure: Option<(u32, u32)>,
+    size: (u32, u32),
 }
 impl Capture for FakeCapture {
     fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
-        Ok(vec![DisplayInfo { id: 0, name: "Fake".into(), x: 0, y: 0, width: 640, height: 400, primary: true }])
+        Ok(vec![DisplayInfo { id: 0, name: "Fake".into(), x: 0, y: 0, width: self.size.0, height: self.size.1, primary: true }])
     }
     fn grab(&mut self, _d: &DisplayInfo) -> Result<RawFrame, CaptureError> {
         let n = self.probe.grabs.fetch_add(1, Ordering::SeqCst);
@@ -90,7 +91,62 @@ impl Capture for FakeCapture {
             return Err(CaptureError::SecureDesktop);
         }
         let shade = if self.moving { (n % 250) as u8 } else { 77 };
-        Ok(RawFrame { width: 640, height: 400, bgra: vec![shade; 640 * 400 * 4] })
+        Ok(RawFrame { width: self.size.0, height: self.size.1, bgra: vec![shade; self.size.0 as usize * self.size.1 as usize * 4] })
+    }
+}
+
+/// An H.264 encoder double: records every request, can skip frames, and writes Annex B units whose NAL types the
+/// loop and the tests can read (SPS, PPS and IDR for a keyframe, a non-IDR slice otherwise).
+struct MockH264 {
+    available: Result<(), String>,
+    /// How many of the next encodes the "encoder" skips (empty output), as rate control does.
+    skip: AtomicU32,
+    /// The `key` argument of every encode call, in order.
+    calls: Mutex<Vec<bool>>,
+    opened: Mutex<Vec<(u32, u32)>>,
+}
+impl MockH264 {
+    fn new(available: Result<(), String>) -> Arc<MockH264> {
+        Arc::new(MockH264 { available, skip: AtomicU32::new(0), calls: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()) })
+    }
+    fn calls(&self) -> Vec<bool> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+/// What the platform holds; shares the state with the test.
+struct MockFactory(Arc<MockH264>);
+struct MockEnc {
+    f: Arc<MockH264>,
+    w: u32,
+    h: u32,
+    n: u32,
+}
+impl h264::H264Encoder for MockEnc {
+    fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+    fn encode(&mut self, _frame: &RawFrame, key: bool) -> Result<(Vec<u8>, bool), encode::EncodeError> {
+        self.f.calls.lock().unwrap().push(key);
+        let first = self.n == 0;
+        self.n += 1;
+        if self.f.skip.load(Ordering::SeqCst) > 0 {
+            self.f.skip.fetch_sub(1, Ordering::SeqCst);
+            return Ok((Vec::new(), false));
+        }
+        if key || first {
+            Ok((vec![0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3, 4], true))
+        } else {
+            Ok((vec![0, 0, 0, 1, 0x41, 5, 6], false))
+        }
+    }
+}
+impl h264::H264Factory for MockFactory {
+    fn availability(&self) -> Result<(), String> {
+        self.0.available.clone()
+    }
+    fn open_unchecked(&self, w: u32, h: u32, _fps: u32) -> Result<Box<dyn h264::H264Encoder>, encode::EncodeError> {
+        self.0.opened.lock().unwrap().push((w, h));
+        Ok(Box::new(MockEnc { f: self.0.clone(), w, h, n: 0 }))
     }
 }
 
@@ -144,11 +200,13 @@ struct Opts {
     screen: PermState,
     capture_error: Option<CaptureError>,
     secure: Option<(u32, u32)>,
-    h264: bool,
+    h264: Option<Arc<MockH264>>,
+    display: (u32, u32),
+    unsupported: Option<String>,
 }
 impl Default for Opts {
     fn default() -> Self {
-        Opts { confirm_banner: true, moving: true, screen: PermState::Granted, capture_error: None, secure: None, h264: false }
+        Opts { confirm_banner: true, moving: true, screen: PermState::Granted, capture_error: None, secure: None, h264: None, display: (640, 400), unsupported: None }
     }
 }
 
@@ -183,9 +241,13 @@ impl Rig {
             run(&mut reader, o_out, move |helper_tx| {
                 *e2.lock().unwrap() = Some(helper_tx.clone());
                 Platform {
-                    h264: if o.h264 { crate::encode::test_h264_provider() } else { None },
+                    h264: match o.h264 {
+                        Some(m) => Arc::new(MockFactory(m)),
+                        None => Arc::new(h264::NoH264("test: no encoder".into())),
+                    },
+                    unsupported: o.unsupported,
                     name: "linux",
-                    capture: Box::new(FakeCapture { probe: p2.clone(), moving: o.moving, fail: o.capture_error, secure: o.secure }),
+                    capture: Box::new(FakeCapture { probe: p2.clone(), moving: o.moving, fail: o.capture_error, secure: o.secure, size: o.display }),
                     injector: Box::new(FakeInjector(p2.clone())),
                     banner: Box::new(FakeBanner { probe: p2.clone(), events: helper_tx, confirm: o.confirm_banner }),
                     perms: Box::new(FakePerms(o.screen)),
@@ -575,40 +637,37 @@ fn the_secure_desktop_pauses_frames_and_resumes_with_a_keyframe() {
 }
 
 #[test]
-fn h264_is_offered_and_streamed_when_the_library_is_there_and_jpeg_otherwise() {
-    let r = Rig::start(Opts { h264: true, ..Opts::default() });
+fn h264_is_offered_and_streamed_when_the_os_encoder_is_there() {
+    let m = MockH264::new(Ok(()));
+    let r = Rig::start(Opts { h264: Some(m.clone()), ..Opts::default() });
     r.hello();
     r.show_banner();
     wait("banner.shown", || r.has("banner.shown"));
     r.start_capture(30);
     wait("6 frames", || r.out.videos().len() >= 6);
-    r.send(json!({"t":"capture.keyframe"}));
     r.send(json!({"t":"capture.stop"}));
     wait("capture.stopped", || r.has("capture.stopped"));
     let (out, _) = r.finish();
-    let m = out.json();
-    assert_eq!(m[0]["encoders"], json!(["h264", "jpeg"]));
-    let started = m.iter().find(|m| m["t"] == "capture.started").unwrap();
+    let msgs = out.json();
+    assert_eq!(msgs[0]["encoders"], json!(["h264", "jpeg"]));
+    assert!(msgs[0].get("h264Unavailable").is_none(), "no reason when it works");
+    let started = msgs.iter().find(|m| m["t"] == "capture.started").unwrap();
     assert_eq!((started["width"].as_u64(), started["height"].as_u64(), started["codec"].as_str()), (Some(320), Some(200), Some("h264")));
+    assert_eq!(m.opened.lock().unwrap()[0], (320, 200));
     let videos = out.videos();
     let (h0, d0) = &videos[0];
     assert_eq!((h0.codec, h0.flags, h0.width, h0.height), (crate::proto::CODEC_H264, FLAG_KEYFRAME, 320, 200));
     assert_eq!(&d0[..4], &[0, 0, 0, 1]);
-    // the first access unit decodes to the announced size
-    let mut dec = openh264::decoder::Decoder::new().unwrap();
-    let pic = dec.decode(d0).unwrap().expect("a picture");
-    use openh264::formats::YUVSource;
-    assert_eq!(pic.dimensions(), (320, 200));
-    // every unit is Annex B, flagged as a keyframe exactly when it holds an IDR slice
+    // every unit is Annex B and flagged as a keyframe exactly when it holds an IDR slice
     for (h, d) in &videos {
         assert_eq!(h.codec, crate::proto::CODEC_H264);
-        let idr = d.windows(5).any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 0x1f == 5);
-        assert_eq!(h.flags & FLAG_KEYFRAME != 0, idr);
+        assert_eq!(h.flags & FLAG_KEYFRAME != 0, h264::has_nal(d, h264::NAL_IDR));
     }
+    assert_eq!(m.calls()[0], true, "the stream starts with a requested keyframe");
 }
 
 #[test]
-fn h264_not_available_falls_back_to_jpeg_when_the_console_accepts_it() {
+fn without_an_os_encoder_hello_says_why_and_jpeg_streams() {
     let r = Rig::start(Opts::default());
     r.hello();
     r.show_banner();
@@ -616,7 +675,134 @@ fn h264_not_available_falls_back_to_jpeg_when_the_console_accepts_it() {
     r.start_capture(30);
     wait("capture.started", || r.has("capture.started"));
     let (out, _) = r.finish();
-    assert_eq!(out.json().iter().find(|m| m["t"] == "capture.started").unwrap()["codec"], "jpeg");
+    let msgs = out.json();
+    assert_eq!(msgs[0]["encoders"], json!(["jpeg"]));
+    assert_eq!(msgs[0]["h264Unavailable"], "test: no encoder");
+    assert_eq!(msgs.iter().find(|m| m["t"] == "capture.started").unwrap()["codec"], "jpeg");
+}
+
+#[test]
+fn an_encoder_that_reports_itself_unavailable_is_not_offered_and_never_opened() {
+    let m = MockH264::new(Err("the Media Foundation H.264 encoder is not installed (Windows N edition)".into()));
+    let r = Rig::start(Opts { h264: Some(m.clone()), ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.start_capture(30);
+    wait("capture.started", || r.has("capture.started"));
+    r.send(json!({"t":"capture.stop"}));
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let msgs = out.json();
+    assert_eq!(msgs[0]["encoders"], json!(["jpeg"]));
+    assert!(msgs[0]["h264Unavailable"].as_str().unwrap().contains("Windows N edition"));
+    assert_eq!(msgs.iter().find(|m| m["t"] == "capture.started").unwrap()["codec"], "jpeg");
+    assert!(m.opened.lock().unwrap().is_empty() && m.calls().is_empty());
+}
+
+#[test]
+fn the_reason_in_hello_is_printable_and_short() {
+    let r = Rig::start(Opts { h264: Some(MockH264::new(Err(format!("bad\n\u{1}reason {}", "x".repeat(400))))), ..Opts::default() });
+    r.hello();
+    let (out, _) = r.finish();
+    let why = out.json()[0]["h264Unavailable"].as_str().unwrap().to_string();
+    assert!(why.len() <= 160 && why.starts_with("badreason x"), "{why}");
+}
+
+#[test]
+fn h264_only_console_gets_no_codec_when_the_encoder_is_missing() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.send(json!({"t":"capture.start","display":0,"fps":15,"maxWidth":800,"codecs":["h264"]}));
+    wait("no codec", || r.last_error().as_deref() == Some("no_codec"));
+    r.finish();
+}
+
+#[test]
+fn a_display_beyond_4k_streams_jpeg_and_4k_itself_streams_h264() {
+    // 3840x2400 is taller than 2160: JPEG even though H.264 was asked for and exists.
+    let m = MockH264::new(Ok(()));
+    let r = Rig::start(Opts { h264: Some(m.clone()), display: (3840, 2400), ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.send(json!({"t":"capture.start","display":0,"fps":5,"maxWidth":3840,"codecs":["h264","jpeg"]}));
+    wait("started", || r.has("capture.started"));
+    r.send(json!({"t":"capture.stop"}));
+    wait("stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let started = out.json().into_iter().find(|m| m["t"] == "capture.started").unwrap();
+    assert_eq!((started["codec"].as_str(), started["width"].as_u64(), started["height"].as_u64()), (Some("jpeg"), Some(3840), Some(2400)));
+    assert!(m.opened.lock().unwrap().is_empty(), "the size is refused before the OS encoder is asked");
+
+    let m = MockH264::new(Ok(()));
+    let r = Rig::start(Opts { h264: Some(m.clone()), display: (3840, 2160), ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.send(json!({"t":"capture.start","display":0,"fps":5,"maxWidth":3840,"codecs":["h264","jpeg"]}));
+    wait("started", || r.has("capture.started"));
+    r.send(json!({"t":"capture.stop"}));
+    wait("stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let started = out.json().into_iter().find(|m| m["t"] == "capture.started").unwrap();
+    assert_eq!((started["codec"].as_str(), started["width"].as_u64(), started["height"].as_u64()), (Some("h264"), Some(3840), Some(2160)));
+}
+
+#[test]
+fn a_requested_keyframe_is_not_lost_when_the_encoder_skips_the_frame() {
+    // The screen does not change, so only the pending request can make the loop encode again before the heartbeat.
+    let m = MockH264::new(Ok(()));
+    let r = Rig::start(Opts { h264: Some(m.clone()), moving: false, ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let before = r.out.videos().len();
+    let calls_before = m.calls().len();
+    m.skip.store(1, Ordering::SeqCst);
+    r.send(json!({"t":"capture.keyframe"}));
+    wait("a frame after the request", || r.out.videos().len() > before);
+    r.send(json!({"t":"capture.stop"}));
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let videos = out.videos();
+    let (h, d) = &videos[before];
+    assert!(h.flags & FLAG_KEYFRAME != 0 && h264::has_nal(d, h264::NAL_IDR), "the next frame sent is the keyframe that was asked for");
+    let calls = m.calls();
+    // the skipped call asked for a key, and so did the retry; no delta was sent in between
+    assert_eq!(&calls[calls_before..calls_before + 2], &[true, true], "{calls:?}");
+}
+
+#[test]
+fn a_skipped_first_frame_does_not_start_the_stream_with_a_delta() {
+    let m = MockH264::new(Ok(()));
+    m.skip.store(1, Ordering::SeqCst);
+    let r = Rig::start(Opts { h264: Some(m.clone()), moving: false, ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let (out, _) = r.finish();
+    let (h, d) = &out.videos()[0];
+    assert!(h.flags & FLAG_KEYFRAME != 0 && h264::has_nal(d, h264::NAL_IDR));
+    assert_eq!(&m.calls()[..2], &[true, true]);
+}
+
+#[test]
+fn an_os_below_the_minimum_is_refused_at_hello() {
+    let r = Rig::start(Opts { unsupported: Some("T-Assistance needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it.".into()), ..Opts::default() });
+    r.send(json!({"t":"hello","version":1}));
+    r.send(json!({"t":"displays"}));
+    let (out, _) = r.finish();
+    let m = out.json();
+    assert_eq!(m.len(), 1, "nothing but the refusal");
+    assert_eq!(m[0]["code"], "os_unsupported");
+    assert!(m[0]["message"].as_str().unwrap().contains("macOS 13.3 or newer"));
 }
 
 #[test]

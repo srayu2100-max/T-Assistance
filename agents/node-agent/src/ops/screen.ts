@@ -171,6 +171,8 @@ export class ScreenService {
         return "the synthetic helper is only for development";
       }
       this.helper = helper;
+      // JPEG instead of H.264 is a quality fact the employee's own log should explain (review M3, owner decision 1).
+      if (hello.h264Unavailable) this.h.log.append({ type: "h264_unavailable", outcome: "failure", detail: { reason: hello.h264Unavailable } });
       return null;
     } catch (e) {
       await helper.stop().catch(() => undefined);

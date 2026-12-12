@@ -8,6 +8,7 @@
 
 use crate::banner::{self, Effect, Gate};
 use crate::encode;
+use crate::h264::{self, H264Provider};
 use crate::platform::*;
 use crate::proto::{self, Frame, ProtoError, VideoHeader, CODEC_H264, CODEC_JPEG, FLAG_KEYFRAME, VIDEO_HEADER_BYTES};
 use serde_json::{json, Value};
@@ -92,7 +93,10 @@ struct Desk {
     out: Out,
     name: &'static str,
     encoders: Vec<&'static str>,
-    h264: Option<encode::H264Provider>,
+    h264: H264Provider,
+    /// Why there is no H.264 encoder, asked once at start.
+    h264_unavailable: Option<String>,
+    unsupported: Option<String>,
     features: Vec<&'static str>,
     shared: Arc<Shared>,
     banner: Box<dyn Banner>,
@@ -111,10 +115,10 @@ fn clean_text(s: &str) -> String {
 }
 
 impl Desk {
-    /// What this helper can encode: H.264 first when its library loads, then what the platform offers.
+    /// What this helper can encode: H.264 first when the OS encoder is there, then what the platform offers.
     fn encoders(&self) -> Vec<&'static str> {
         let mut v = Vec::new();
-        if self.h264.is_some_and(|f| f().is_some()) {
+        if self.h264_unavailable.is_none() {
             v.push("h264");
         }
         v.extend(self.encoders.iter().copied());
@@ -135,15 +139,24 @@ impl Desk {
         }
         match t {
             "hello" => {
+                if let Some(why) = &self.unsupported {
+                    self.out.error("os_unsupported", &clean_text(why))?;
+                    return Ok(false);
+                }
                 let want = msg.get("version").and_then(Value::as_u64);
                 if want != Some(PROTOCOL_VERSION as u64) {
                     self.out.error("version", &format!("this helper speaks protocol {PROTOCOL_VERSION}"))?;
                     return Ok(false);
                 }
-                self.out.json(&json!({
+                let mut hello = json!({
                     "t": "hello", "version": PROTOCOL_VERSION, "platform": self.name,
                     "encoders": self.encoders(), "features": self.features
-                }))?;
+                });
+                // Why JPEG is the only codec, so the agent can log it (the person never sees a codec name).
+                if let Some(why) = &self.h264_unavailable {
+                    hello["h264Unavailable"] = json!(h264::reason_text(why));
+                }
+                self.out.json(&hello)?;
             }
             "displays" => self.displays()?,
             "capture.start" => self.capture_start(msg)?,
@@ -253,10 +266,11 @@ impl Desk {
         let (mut w, mut h) = encode::target_size(display.width, display.height, max_width);
         let mut h264 = None;
         if codecs.contains(&"h264") {
-            let (ew, eh) = encode::even(w, h);
-            let probe = self.h264.and_then(|f| f()).and_then(|api| encode::H264::open(api, ew, eh, fps).ok());
+            let (ew, eh) = h264::even(w, h);
+            // A display beyond 3840x2160 (or one that fails to open) is JPEG; the probe is dropped at once.
+            let probe = if self.h264_unavailable.is_none() { h264::open(&*self.h264, ew, eh, fps).ok() } else { None };
             if probe.is_some() {
-                h264 = self.h264;
+                h264 = Some(self.h264.clone());
                 (w, h) = (ew, eh);
             } else if !codecs.contains(&"jpeg") {
                 return self.out.error("no_codec", "H.264 is not available here and the console did not accept JPEG");
@@ -334,7 +348,7 @@ struct CaptureJob {
     shared: Arc<Shared>,
     display: DisplayInfo,
     max_width: u32,
-    h264: Option<encode::H264Provider>,
+    h264: Option<H264Provider>,
     stop: Arc<AtomicBool>,
     fps: Arc<AtomicU32>,
     keyframe: Arc<AtomicBool>,
@@ -354,7 +368,9 @@ impl CaptureJob {
         let mut last_sent = Instant::now() - HEARTBEAT;
         let mut failures = 0u32;
         let mut secure = false;
-        let mut enc: Option<encode::H264> = None;
+        let mut enc: Option<Box<dyn h264::H264Encoder>> = None;
+        // A keyframe that was asked for stays wanted until one really goes out (the encoder may skip the frame).
+        let mut need_key = false;
         let mut last_key = Instant::now();
         loop {
             if self.stop.load(Ordering::SeqCst) {
@@ -375,34 +391,37 @@ impl CaptureJob {
                     }
                     let (mut w, mut h) = encode::target_size(frame.width, frame.height, self.max_width);
                     if self.h264.is_some() {
-                        (w, h) = encode::even(w, h);
+                        (w, h) = h264::even(w, h);
                     }
                     let frame = encode::scale(&frame, w, h);
                     let fp = encode::fingerprint(&frame);
-                    let mut forced = self.keyframe.swap(false, Ordering::SeqCst);
-                    if forced || last_fp != Some(fp) || last_sent.elapsed() >= HEARTBEAT {
-                        let (codec, flags, data) = if let Some(provider) = self.h264 {
+                    need_key |= self.keyframe.swap(false, Ordering::SeqCst);
+                    if need_key || last_fp != Some(fp) || last_sent.elapsed() >= HEARTBEAT {
+                        let (codec, flags, data) = if let Some(provider) = &self.h264 {
                             // A new size (the display changed) needs a new encoder and starts with a keyframe.
                             if enc.as_ref().map(|e| e.size()) != Some((w, h)) {
-                                enc = provider().and_then(|api| encode::H264::open(api, w, h, self.fps.load(Ordering::SeqCst).clamp(MIN_FPS, MAX_FPS)).ok());
-                                forced = true;
+                                enc = h264::open(&**provider, w, h, self.fps.load(Ordering::SeqCst).clamp(MIN_FPS, MAX_FPS)).ok();
+                                need_key = true;
                             }
                             // An unchanged screen is refreshed every few seconds with a keyframe, so a lost one heals.
                             let periodic = last_key.elapsed() >= H264_KEY_INTERVAL;
                             let Some(e) = enc.as_mut() else {
                                 return "error";
                             };
-                            let Ok((au, key)) = e.encode(&frame, forced || periodic) else {
+                            let Ok((au, key)) = e.encode(&frame, need_key || periodic) else {
                                 return "error";
                             };
                             if key {
                                 last_key = Instant::now();
+                                need_key = false;
                             }
                             (CODEC_H264, if key { FLAG_KEYFRAME } else { 0 }, au)
                         } else {
                             let Ok(jpeg) = encode::jpeg(&frame, JPEG_QUALITY) else {
                                 return "error";
                             };
+                            // Every JPEG is a keyframe.
+                            need_key = false;
                             (CODEC_JPEG, FLAG_KEYFRAME, jpeg)
                         };
                         if data.is_empty() {
@@ -499,7 +518,8 @@ where
     let out = Out { w: Arc::new(Mutex::new(Box::new(w))) };
     let shared = Arc::new(Shared { gate: Mutex::new(Gate::default()), capture: Mutex::new(p.capture), injector: Mutex::new(p.injector) });
     spawn_banner_events(rx, out.clone(), shared.clone());
-    let mut desk = Desk { out, name: p.name, encoders: p.encoders, h264: p.h264, features: p.features, shared, banner: p.banner, perms: p.perms, running: None, last_input_error: None };
+    let h264_unavailable = p.h264.availability().err();
+    let mut desk = Desk { out, name: p.name, encoders: p.encoders, h264: p.h264, h264_unavailable, unsupported: p.unsupported, features: p.features, shared, banner: p.banner, perms: p.perms, running: None, last_input_error: None };
     let result = pump(r, &mut desk);
     // The screen is not captured, no key stays pressed and no banner is left behind, whatever ended the loop.
     desk.capture_stop();
