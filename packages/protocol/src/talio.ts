@@ -12,7 +12,8 @@ const so = z.strictObject;
 export const TaJoinRequestSchema = so({
   code: z.string().min(1).max(32),
   tenant: z.string().regex(/^[A-Za-z2-7]{16}$/),
-  protocol: z.literal(2),
+  /** 2 for protocol 2 agents; 3 for agents that speak protocol 3 (design D13). */
+  protocol: z.union([z.literal(2), z.literal(3)]),
   endpoint: EndpointInfoSchema,
   deviceKey: DeviceKeySchema,
 });
