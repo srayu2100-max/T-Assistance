@@ -87,6 +87,12 @@ fn shareable() -> Result<Cache, SckError> {
 }
 
 impl Sck {
+    /// Read the list of displays and applications again at the next grab. The banner is on screen by the time a capture
+    /// starts, so our own application is in the new list and its windows are excluded from the first frame (review L20).
+    pub fn forget(&mut self) {
+        self.cache = None;
+    }
+
     fn display(&mut self, cg_id: u32) -> Result<&Retained<SCDisplay>, SckError> {
         let stale = self.cache.as_ref().map(|c| c.at.elapsed() > Duration::from_secs(5) || !c.displays.iter().any(|(id, _)| *id == cg_id) || (c.own.is_none() && c.at.elapsed() > OWN_RETRY)).unwrap_or(true);
         if stale {

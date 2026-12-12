@@ -44,6 +44,9 @@ pub enum CaptureError {
 pub trait Capture: Send {
     fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
     fn grab(&mut self, display: &DisplayInfo) -> Result<RawFrame, CaptureError>;
+    /// Called when a capture starts: forget anything read earlier that a new capture should read again (macOS: the list
+    /// of applications, which may have been read before the banner existed).
+    fn reset(&mut self) {}
 }
 
 /// An input event as the agent sends it (`packages/protocol` `InputEvent`, already normalised there).

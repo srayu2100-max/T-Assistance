@@ -240,6 +240,8 @@ impl Desk {
         if !lock(&self.shared.gate).may_stream() {
             return self.out.error("banner_required", "the banner is not visible; nothing is captured without it");
         }
+        // Anything read before the banner existed (macOS: the application list) is read again for this capture.
+        lock(&self.shared.capture).reset();
         let display_id = msg.get("display").and_then(Value::as_u64).filter(|d| *d <= 63);
         let fps = msg.get("fps").and_then(Value::as_u64).map(|f| (f as u32).clamp(MIN_FPS, MAX_FPS));
         let max_width = msg.get("maxWidth").and_then(Value::as_u64).map(|w| (w as u32).clamp(MIN_WIDTH, MAX_WIDTH));
@@ -398,9 +400,10 @@ impl CaptureJob {
                     need_key |= self.keyframe.swap(false, Ordering::SeqCst);
                     if need_key || last_fp != Some(fp) || last_sent.elapsed() >= HEARTBEAT {
                         let (codec, flags, data) = if let Some(provider) = &self.h264 {
+                            let fps = self.fps.load(Ordering::SeqCst).clamp(MIN_FPS, MAX_FPS);
                             // A new size (the display changed) needs a new encoder and starts with a keyframe.
                             if enc.as_ref().map(|e| e.size()) != Some((w, h)) {
-                                enc = h264::open(&**provider, w, h, self.fps.load(Ordering::SeqCst).clamp(MIN_FPS, MAX_FPS)).ok();
+                                enc = h264::open(&**provider, w, h, fps).ok();
                                 need_key = true;
                             }
                             // An unchanged screen is refreshed every few seconds with a keyframe, so a lost one heals.
@@ -408,7 +411,21 @@ impl CaptureJob {
                             let Some(e) = enc.as_mut() else {
                                 return "error";
                             };
-                            let Ok((au, key)) = e.encode(&frame, need_key || periodic) else {
+                            let mut done = e.encode(&frame, need_key || periodic);
+                            if done.is_err() {
+                                // An OS encoder can fail in the middle of a stream (sleep and wake, a GPU switch, a display
+                                // mode change). Open a new one once and start it with a keyframe; if that fails too, the
+                                // capture ends with an error (review M6; the owner's default, a switch to JPEG comes later).
+                                eprintln!("ta-helper desk: the H.264 encoder failed; opening it again once");
+                                drop(enc.take()); // release the failed encoder (its COM objects or session) before a new one is created
+                                enc = h264::open(&**provider, w, h, fps).ok();
+                                need_key = true;
+                                let Some(e) = enc.as_mut() else {
+                                    return "error";
+                                };
+                                done = e.encode(&frame, true);
+                            }
+                            let Ok((au, key)) = done else {
                                 return "error";
                             };
                             if key {

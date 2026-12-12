@@ -36,6 +36,10 @@ impl Capture for CgCapture {
         Ok(infos(&list))
     }
 
+    fn reset(&mut self) {
+        self.sck.forget();
+    }
+
     fn grab(&mut self, display: &DisplayInfo) -> Result<RawFrame, CaptureError> {
         if !cg::screen_recording_granted() {
             return Err(CaptureError::Permission);

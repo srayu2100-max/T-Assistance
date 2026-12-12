@@ -38,13 +38,21 @@ impl H264Factory for VtFactory {
     }
 }
 
-type Slot = Arc<Mutex<Option<(Vec<u8>, bool)>>>;
+/// What the callback saw for one frame. Only a frame VideoToolbox says it dropped is a skip; everything else that is not
+/// a frame is an error, so a stream cannot freeze without anyone being told (review M6).
+enum Out {
+    Frame(Vec<u8>, bool),
+    Dropped,
+    Failed(String),
+}
+
+type Slot = Arc<Mutex<Option<Out>>>;
 
 pub struct VtEncoder {
     session: CFRetained<VtSession>,
     slot: Slot,
     /// The `Arc` handed to the callback as its reference; taken back in `drop`.
-    refcon: *const Mutex<Option<(Vec<u8>, bool)>>,
+    refcon: *const Mutex<Option<Out>>,
     w: u32,
     h: u32,
     fps: u32,
@@ -54,32 +62,44 @@ pub struct VtEncoder {
 type VtSession = VTCompressionSession;
 
 /// Called by VideoToolbox, on its own thread, once per encoded frame.
-unsafe extern "C-unwind" fn on_sample(refcon: *mut c_void, _frame_refcon: *mut c_void, status: i32, _flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer) {
-    if refcon.is_null() || sample.is_null() || status != 0 {
+unsafe extern "C-unwind" fn on_sample(refcon: *mut c_void, _frame_refcon: *mut c_void, status: i32, flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer) {
+    if refcon.is_null() {
         return;
     }
     // Safety: the refcon is the pointer from `Arc::into_raw` in `new`, alive until the session is invalidated in `drop`.
-    let slot = unsafe { &*(refcon as *const Mutex<Option<(Vec<u8>, bool)>>) };
-    let sample = unsafe { &*sample };
-    if let Some(out) = unsafe { annexb_from_sample(sample) } {
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
-    }
+    let slot = unsafe { &*(refcon as *const Mutex<Option<Out>>) };
+    let out = if status != 0 {
+        Out::Failed(format!("VideoToolbox reported an error for a frame ({status})"))
+    } else if sample.is_null() || flags.contains(VTEncodeInfoFlags::FrameDropped) {
+        // No sample and no error: the encoder dropped the frame (rate control).
+        Out::Dropped
+    } else {
+        match unsafe { annexb_from_sample(&*sample) } {
+            Ok((au, key)) => Out::Frame(au, key),
+            Err(why) => Out::Failed(why),
+        }
+    };
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
 }
 
-unsafe fn annexb_from_sample(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
-    let block = unsafe { sample.data_buffer() }?;
-    let (mut at, mut total, mut p) = (0usize, 0usize, std::ptr::null_mut::<std::ffi::c_char>());
-    if unsafe { block.data_pointer(0, &mut at, &mut total, &mut p) } != 0 || p.is_null() || at != total {
-        return None;
+unsafe fn annexb_from_sample(sample: &CMSampleBuffer) -> Result<(Vec<u8>, bool), String> {
+    let block = unsafe { sample.data_buffer() }.ok_or("the encoded frame has no data")?;
+    // Copy out of the block buffer: this also works when it is not contiguous.
+    let total = unsafe { block.data_length() };
+    if total == 0 {
+        return Err("the encoded frame is empty".into());
     }
-    // Safety: VideoToolbox's block buffer is contiguous (at == total) and valid while `block` is held.
-    let avcc = unsafe { std::slice::from_raw_parts(p as *const u8, total) };
-    let desc = unsafe { sample.format_description() }?;
-    let (sps, pps, len_size) = unsafe { parameter_sets(&desc) }?;
-    let au = h264::avcc_to_annexb(avcc, len_size, false, &[], &[])?;
+    let mut avcc = vec![0u8; total];
+    let s = unsafe { block.copy_data_bytes(0, total, NonNull::new_unchecked(avcc.as_mut_ptr() as *mut c_void)) };
+    if s != 0 {
+        return Err(format!("the encoded frame could not be read ({s})"));
+    }
+    let desc = unsafe { sample.format_description() }.ok_or("the encoded frame has no format description")?;
+    let (sps, pps, len_size) = unsafe { parameter_sets(&desc) }.ok_or("the encoded frame has no SPS and PPS")?;
+    let au = h264::avcc_to_annexb(&avcc, len_size, false, &[], &[]).ok_or("the encoded frame is not valid AVCC")?;
     let key = h264::has_nal(&au, h264::NAL_IDR);
     let au = if key { h264::with_parameter_sets(au, Some(&sps), Some(&pps)) } else { au };
-    Some((au, key))
+    Ok((au, key))
 }
 
 /// SPS, PPS and the NAL length size from the sample's format description.
@@ -136,8 +156,11 @@ impl VtEncoder {
             set(&session, unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval }, num((fps * 5) as i32).as_ref()),
         ];
         // The profile and the real-time flag matter; a refused bitrate or interval only costs quality.
-        tuning[0].clone()?;
-        tuning[1].clone()?;
+        if let Err(why) = tuning[0].clone().and_then(|_| tuning[1].clone()) {
+            // The callback may already hold the refcon: stop it first, then give the reference back (review L12).
+            unsafe { session.invalidate() };
+            return fail(why);
+        }
         let s = unsafe { session.prepare_to_encode_frames() };
         if s != 0 {
             unsafe { session.invalidate() };
@@ -189,14 +212,31 @@ impl H264Encoder for VtEncoder {
         let mut info = VTEncodeInfoFlags(0);
         let s = unsafe { self.session.encode_frame(&buf, pts, dur, props.as_ref().map(|p| p.as_opaque()), std::ptr::null_mut(), &mut info) };
         if s != 0 {
+            eprintln!("ta-helper desk: VideoToolbox could not encode a frame ({s})");
             return Err(EncodeError::Failed);
         }
         self.frames += 1;
         // Wait for this frame: the callback has run when this returns.
-        if unsafe { self.session.complete_frames(pts) } != 0 {
+        let s = unsafe { self.session.complete_frames(pts) };
+        if s != 0 {
+            eprintln!("ta-helper desk: VideoToolbox could not finish a frame ({s})");
             return Err(EncodeError::Failed);
         }
-        Ok(self.slot.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or((Vec::new(), false)))
+        let out = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match out {
+            Some(Out::Frame(au, key)) => Ok((au, key)),
+            Some(Out::Dropped) => Ok((Vec::new(), false)),
+            Some(Out::Failed(why)) => {
+                eprintln!("ta-helper desk: {why}");
+                Err(EncodeError::Failed)
+            }
+            // No callback at all: only a frame dropped when it was submitted is a skip.
+            None if info.contains(VTEncodeInfoFlags::FrameDropped) => Ok((Vec::new(), false)),
+            None => {
+                eprintln!("ta-helper desk: VideoToolbox gave no result for a frame");
+                Err(EncodeError::Failed)
+            }
+        }
     }
 }
 

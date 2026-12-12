@@ -104,10 +104,14 @@ struct MockH264 {
     /// The `key` argument of every encode call, in order.
     calls: Mutex<Vec<bool>>,
     opened: Mutex<Vec<(u32, u32)>>,
+    /// How many of the next encodes fail (an encoder lost in the middle of a stream).
+    fail: AtomicU32,
+    /// How many of the next opens fail.
+    fail_open: AtomicU32,
 }
 impl MockH264 {
     fn new(available: Result<(), String>) -> Arc<MockH264> {
-        Arc::new(MockH264 { available, skip: AtomicU32::new(0), calls: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()) })
+        Arc::new(MockH264 { available, skip: AtomicU32::new(0), calls: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()), fail: AtomicU32::new(0), fail_open: AtomicU32::new(0) })
     }
     fn calls(&self) -> Vec<bool> {
         self.calls.lock().unwrap().clone()
@@ -129,6 +133,10 @@ impl h264::H264Encoder for MockEnc {
         self.f.calls.lock().unwrap().push(key);
         let first = self.n == 0;
         self.n += 1;
+        if self.f.fail.load(Ordering::SeqCst) > 0 {
+            self.f.fail.fetch_sub(1, Ordering::SeqCst);
+            return Err(encode::EncodeError::Failed);
+        }
         if self.f.skip.load(Ordering::SeqCst) > 0 {
             self.f.skip.fetch_sub(1, Ordering::SeqCst);
             return Ok((Vec::new(), false));
@@ -145,6 +153,10 @@ impl h264::H264Factory for MockFactory {
         self.0.available.clone()
     }
     fn open_unchecked(&self, w: u32, h: u32, _fps: u32) -> Result<Box<dyn h264::H264Encoder>, encode::EncodeError> {
+        if self.0.fail_open.load(Ordering::SeqCst) > 0 {
+            self.0.fail_open.fetch_sub(1, Ordering::SeqCst);
+            return Err(encode::EncodeError::Failed);
+        }
         self.0.opened.lock().unwrap().push((w, h));
         Ok(Box::new(MockEnc { f: self.0.clone(), w, h, n: 0 }))
     }
@@ -814,4 +826,62 @@ fn banner_shown_echoes_the_number_of_the_update() {
     r.send(json!({"t":"banner.show","seq":42,"lines":["Right now: Alex is controlling your screen"],"buttons":[{"name":"stop","label":"Stop"}]}));
     wait("shown 42", || r.out.json().iter().any(|m| m["t"] == "banner.shown" && m["seq"] == 42));
     r.finish();
+}
+
+fn streaming_rig(m: &Arc<MockH264>) -> Rig {
+    let r = Rig::start(Opts { h264: Some(m.clone()), ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r
+}
+
+#[test]
+fn an_encoder_that_fails_mid_stream_is_opened_again_once_and_the_stream_goes_on_with_a_keyframe() {
+    let m = MockH264::new(Ok(()));
+    let r = streaming_rig(&m);
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let before = r.out.videos().len();
+    let opened_before = m.opened.lock().unwrap().len();
+    m.fail.store(1, Ordering::SeqCst);
+    wait("a frame after the failure", || r.out.videos().len() > before);
+    assert!(!r.has("capture.stopped"), "one failure does not end the capture");
+    r.send(json!({"t":"capture.stop"}));
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    assert_eq!(m.opened.lock().unwrap().len(), opened_before + 1, "opened exactly once more");
+    let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
+    assert_eq!(stopped["reason"], "requested");
+    let (h, d) = &out.videos()[before];
+    assert!(h.flags & FLAG_KEYFRAME != 0 && h264::has_nal(d, h264::NAL_IDR), "the new encoder starts with a keyframe");
+}
+
+#[test]
+fn when_the_encoder_cannot_be_opened_again_the_capture_ends_with_an_error() {
+    let m = MockH264::new(Ok(()));
+    let r = streaming_rig(&m);
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    m.fail_open.store(1, Ordering::SeqCst);
+    m.fail.store(1, Ordering::SeqCst);
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
+    assert_eq!(stopped["reason"], "error");
+}
+
+#[test]
+fn when_the_new_encoder_fails_at_once_too_the_capture_ends_with_an_error_and_does_not_loop() {
+    let m = MockH264::new(Ok(()));
+    let r = streaming_rig(&m);
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let opened = m.opened.lock().unwrap().len();
+    m.fail.store(2, Ordering::SeqCst);
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
+    assert_eq!(stopped["reason"], "error");
+    assert_eq!(m.opened.lock().unwrap().len(), opened + 1, "reopened once, not again");
 }
