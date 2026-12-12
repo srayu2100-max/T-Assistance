@@ -345,6 +345,49 @@ fn coords_ok(ev: &InputEvent) -> bool {
     }
 }
 
+/// How long the encoder may deliver nothing but empty units (as a multiple of the frame rate in frames) before it counts
+/// as wedged (review M8), and the shortest time between two reopens (review L21).
+const EMPTY_SECONDS: u32 = 2;
+const REOPEN_WINDOW: Duration = Duration::from_secs(30);
+
+/// Decides when a misbehaving H.264 encoder is replaced and when the capture gives up. Pure: the caller passes the time.
+#[derive(Default)]
+struct EncoderGuard {
+    /// Consecutive empty outputs.
+    empty: u32,
+    /// The last reopen was for empty output and no unit has come out since.
+    empty_reopened: bool,
+    last_reopen: Option<Instant>,
+}
+
+impl EncoderGuard {
+    fn output(&mut self, empty: bool) {
+        if empty {
+            self.empty += 1;
+        } else {
+            self.empty = 0;
+            self.empty_reopened = false;
+        }
+    }
+    fn wedged(&self, fps: u32) -> bool {
+        self.empty >= fps.max(1) * EMPTY_SECONDS
+    }
+    /// True when the encoder may be opened again now; records the reopen. At most one per window, and none for empty
+    /// output when the encoder opened for that reason is still empty.
+    fn may_reopen(&mut self, now: Instant, wedged: bool) -> bool {
+        if wedged && self.empty_reopened {
+            return false;
+        }
+        if self.last_reopen.is_some_and(|t| now.saturating_duration_since(t) < REOPEN_WINDOW) {
+            return false;
+        }
+        self.last_reopen = Some(now);
+        self.empty = 0;
+        self.empty_reopened = wedged;
+        true
+    }
+}
+
 struct CaptureJob {
     out: Out,
     shared: Arc<Shared>,
@@ -374,6 +417,7 @@ impl CaptureJob {
         // A keyframe that was asked for stays wanted until one really goes out (the encoder may skip the frame).
         let mut need_key = false;
         let mut last_key = Instant::now();
+        let mut guard = EncoderGuard::default();
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return "requested";
@@ -412,11 +456,21 @@ impl CaptureJob {
                                 return "error";
                             };
                             let mut done = e.encode(&frame, need_key || periodic);
-                            if done.is_err() {
+                            if let Ok((au, _)) = &done {
+                                guard.output(au.is_empty());
+                            }
+                            let wedged = done.is_ok() && guard.wedged(fps);
+                            if done.is_err() || wedged {
                                 // An OS encoder can fail in the middle of a stream (sleep and wake, a GPU switch, a display
                                 // mode change). Open a new one once and start it with a keyframe; if that fails too, the
                                 // capture ends with an error (review M6; the owner's default, a switch to JPEG comes later).
-                                eprintln!("ta-helper desk: the H.264 encoder failed; opening it again once");
+                                // At most one reopen per REOPEN_WINDOW (review L21), and endless empty output counts as a failure
+                                // (review M8); an encoder that is still empty after its reopen ends the capture.
+                                if !guard.may_reopen(Instant::now(), wedged) {
+                                    eprintln!("ta-helper desk: the H.264 encoder failed again; ending the capture");
+                                    return "error";
+                                }
+                                eprintln!("ta-helper desk: the H.264 encoder {}; opening it again", if wedged { "keeps returning nothing" } else { "failed" });
                                 drop(enc.take()); // release the failed encoder (its COM objects or session) before a new one is created
                                 enc = h264::open(&**provider, w, h, fps).ok();
                                 need_key = true;
@@ -424,6 +478,9 @@ impl CaptureJob {
                                     return "error";
                                 };
                                 done = e.encode(&frame, true);
+                                if let Ok((au, _)) = &done {
+                                    guard.output(au.is_empty());
+                                }
                             }
                             let Ok((au, key)) = done else {
                                 return "error";

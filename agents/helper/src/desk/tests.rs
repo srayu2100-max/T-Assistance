@@ -108,10 +108,14 @@ struct MockH264 {
     fail: AtomicU32,
     /// How many of the next opens fail.
     fail_open: AtomicU32,
+    /// Every second encode of an encoder fails (it works once, then fails).
+    fail_alternate: AtomicBool,
+    /// Every encode returns an empty unit.
+    always_empty: AtomicBool,
 }
 impl MockH264 {
     fn new(available: Result<(), String>) -> Arc<MockH264> {
-        Arc::new(MockH264 { available, skip: AtomicU32::new(0), calls: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()), fail: AtomicU32::new(0), fail_open: AtomicU32::new(0) })
+        Arc::new(MockH264 { available, skip: AtomicU32::new(0), calls: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()), fail: AtomicU32::new(0), fail_open: AtomicU32::new(0), fail_alternate: AtomicBool::new(false), always_empty: AtomicBool::new(false) })
     }
     fn calls(&self) -> Vec<bool> {
         self.calls.lock().unwrap().clone()
@@ -136,6 +140,12 @@ impl h264::H264Encoder for MockEnc {
         if self.f.fail.load(Ordering::SeqCst) > 0 {
             self.f.fail.fetch_sub(1, Ordering::SeqCst);
             return Err(encode::EncodeError::Failed);
+        }
+        if self.f.fail_alternate.load(Ordering::SeqCst) && !first {
+            return Err(encode::EncodeError::Failed);
+        }
+        if self.f.always_empty.load(Ordering::SeqCst) {
+            return Ok((Vec::new(), false));
         }
         if self.f.skip.load(Ordering::SeqCst) > 0 {
             self.f.skip.fetch_sub(1, Ordering::SeqCst);
@@ -884,4 +894,59 @@ fn when_the_new_encoder_fails_at_once_too_the_capture_ends_with_an_error_and_doe
     let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
     assert_eq!(stopped["reason"], "error");
     assert_eq!(m.opened.lock().unwrap().len(), opened + 1, "reopened once, not again");
+}
+
+#[test]
+fn an_encoder_that_returns_nothing_forever_is_reopened_once_and_then_the_capture_ends_with_an_error() {
+    let m = MockH264::new(Ok(()));
+    let r = streaming_rig(&m);
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let opened = m.opened.lock().unwrap().len();
+    m.always_empty.store(true, Ordering::SeqCst);
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
+    assert_eq!(stopped["reason"], "error");
+    assert_eq!(m.opened.lock().unwrap().len(), opened + 1, "reopened once, not again");
+}
+
+#[test]
+fn an_encoder_that_fails_on_every_second_frame_is_reopened_once_and_the_second_failure_ends_the_capture() {
+    let m = MockH264::new(Ok(()));
+    let r = streaming_rig(&m);
+    r.start_capture(30);
+    wait("the first frame", || !r.out.videos().is_empty());
+    let opened = m.opened.lock().unwrap().len();
+    m.fail_alternate.store(true, Ordering::SeqCst);
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let stopped = out.json().into_iter().find(|v| v["t"] == "capture.stopped").unwrap();
+    assert_eq!(stopped["reason"], "error");
+    assert_eq!(m.opened.lock().unwrap().len(), opened + 1, "one reopen within the window");
+}
+
+#[test]
+fn the_reopen_budget_is_one_per_window_and_empty_output_is_judged_by_the_injected_clock() {
+    let t0 = Instant::now();
+    let mut g = EncoderGuard::default();
+    assert!(g.may_reopen(t0, false));
+    assert!(!g.may_reopen(t0 + Duration::from_secs(29), false), "a second failure inside the window");
+    assert!(g.may_reopen(t0 + Duration::from_secs(30), false), "allowed again after the window");
+    // Empty output: wedged after 2 x fps, one reopen, then no more.
+    let mut g = EncoderGuard::default();
+    for _ in 0..59 {
+        g.output(true);
+    }
+    assert!(!g.wedged(30));
+    g.output(true);
+    assert!(g.wedged(30));
+    assert!(g.may_reopen(t0, true));
+    assert!(!g.wedged(30), "the count restarts after the reopen");
+    for _ in 0..60 {
+        g.output(true);
+    }
+    assert!(!g.may_reopen(t0 + Duration::from_secs(100), true), "still empty after the reopen: give up");
+    g.output(false);
+    assert!(g.may_reopen(t0 + Duration::from_secs(100), true), "a real unit clears the verdict");
 }

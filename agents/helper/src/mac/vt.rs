@@ -15,7 +15,7 @@ use objc2_core_media::{kCMVideoCodecType_H264, CMFormatDescription, CMSampleBuff
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress};
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Baseline_AutoLevel, VTCompressionSession, VTEncodeInfoFlags,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Baseline_AutoLevel, kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, VTCompressionSession, VTEncodeInfoFlags,
     VTSessionSetProperty,
 };
 use std::ffi::c_void;
@@ -149,13 +149,19 @@ impl VtEncoder {
         // Real time, Constrained Baseline (no B-frames, so one frame in is one frame out), the bitrate the desk chose.
         let tuning = [
             set(&session, unsafe { kVTCompressionPropertyKey_RealTime }, CFBoolean::new(true).as_ref()),
-            set(&session, unsafe { kVTCompressionPropertyKey_ProfileLevel }, unsafe { kVTProfileLevel_H264_Baseline_AutoLevel }.as_ref()),
+            set(&session, unsafe { kVTCompressionPropertyKey_ProfileLevel }, unsafe { kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel }.as_ref()),
             set(&session, unsafe { kVTCompressionPropertyKey_AllowFrameReordering }, CFBoolean::new(false).as_ref()),
             set(&session, unsafe { kVTCompressionPropertyKey_AverageBitRate }, num(h264::bitrate(w, h, fps) as i32).as_ref()),
             set(&session, unsafe { kVTCompressionPropertyKey_ExpectedFrameRate }, num(fps as i32).as_ref()),
             set(&session, unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval }, num((fps * 5) as i32).as_ref()),
         ];
         // The profile and the real-time flag matter; a refused bitrate or interval only costs quality.
+        let mut tuning = tuning;
+        if tuning[1].is_err() {
+            // Constrained Baseline was refused: fall back to plain Baseline (still no B-frames) and say so (review L24).
+            eprintln!("ta-helper vt: Constrained Baseline refused; using Baseline");
+            tuning[1] = set(&session, unsafe { kVTCompressionPropertyKey_ProfileLevel }, unsafe { kVTProfileLevel_H264_Baseline_AutoLevel }.as_ref());
+        }
         if let Err(why) = tuning[0].clone().and_then(|_| tuning[1].clone()) {
             // The callback may already hold the refcon: stop it first, then give the reference back (review L12).
             unsafe { session.invalidate() };

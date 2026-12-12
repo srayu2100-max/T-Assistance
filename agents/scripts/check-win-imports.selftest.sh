@@ -1,10 +1,13 @@
 #!/bin/sh
 # Proves that check-win-imports.sh sees an mfplat import and passes one without. Builds two tiny PE files with clang and
-# lld-link (no Windows SDK or mingw needed). Skips (exit 0, says so) when clang, lld-link or llvm-dlltool is missing.
+# lld-link (no Windows SDK or mingw needed). Skips (exit 0, says so) when a tool is missing, unless CI is set: then a missing tool fails, so CI cannot go green without the proof.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 for t in clang lld-link llvm-dlltool llvm-readobj; do
-  command -v "$t" >/dev/null 2>&1 || { echo "selftest skipped: $t not installed"; exit 0; }
+  command -v "$t" >/dev/null 2>&1 || {
+    if [ -n "${CI:-}" ]; then echo "selftest FAILED: $t not installed (CI is set)" >&2; exit 1; fi
+    echo "selftest skipped: $t not installed"; exit 0
+  }
 done
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT

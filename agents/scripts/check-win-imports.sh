@@ -13,8 +13,8 @@ exe="${1:?usage: check-win-imports.sh path/to/ta-helper.exe}"
 [ -f "$exe" ] || { echo "check-win-imports: $exe not found" >&2; exit 2; }
 
 if command -v llvm-readobj >/dev/null 2>&1; then
-  # Both the normal and the delay-load tables count: a delay-load import of a missing DLL is fine, but it is not what this
-  # build does, so a new one should be a conscious change. Only the normal table is checked here.
+  # llvm-readobj lists the normal and the delay-load import tables, and both are checked: a delay-loaded Media Foundation
+  # DLL fails too. (The objdump fallback below may not list delay imports.)
   dlls=$(llvm-readobj --coff-imports "$exe" | sed -n 's/^ *Name: //p')
 elif command -v objdump >/dev/null 2>&1; then
   dlls=$(objdump -p "$exe" | sed -n 's/^.*DLL Name: //p')
