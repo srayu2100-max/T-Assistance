@@ -3,10 +3,20 @@
 // Parsed on Windows only, but compiled (and unit tested) everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cmdline;
+mod banner;
 mod desk;
+mod encode;
 #[cfg(windows)]
 mod job_win;
+mod keymap;
+#[cfg(target_os = "macos")]
+mod mac;
+mod platform;
 mod proto;
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+mod synthetic;
+#[cfg(windows)]
+mod win;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -26,12 +36,10 @@ fn main() -> ExitCode {
         }
         Some("desk") => {
             let stdin = io::stdin();
-            let stdout = io::stdout();
             let mut r = stdin.lock();
-            let mut w = stdout.lock();
-            match desk::run(&mut r, &mut w) {
+            match desk::run(&mut r, io::stdout(), platform::native) {
                 Ok(()) => {
-                    let _ = w.flush();
+                    let _ = io::stdout().flush();
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

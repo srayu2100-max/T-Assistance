@@ -1,0 +1,178 @@
+//! The seams between the platform independent desk loop and the operating system (design D1, M1).
+//!
+//! Everything the OS provides is behind a trait here, so the loop, the banner rules, the encoder and the key tables
+//! are tested on any machine, and `cargo check --target ...` covers the Windows and macOS implementations.
+
+// Some variants and fields are only produced by one platform implementation.
+#![allow(dead_code)]
+
+use serde::Deserialize;
+
+/// One screen as the agent and console see it. `x` and `y` are the position in the desktop coordinate space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayInfo {
+    pub id: u16,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+/// Captured pixels, 4 bytes per pixel in B, G, R, A order (the layout both Windows GDI and CoreGraphics give).
+#[derive(Debug, Clone)]
+pub struct RawFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureError {
+    /// The permission is missing (macOS Screen Recording).
+    Permission,
+    /// The display is gone (unplugged, or a different index now).
+    NoDisplay,
+    /// Windows: the UAC prompt or the lock screen is on screen (the secure desktop), which a user process cannot
+    /// capture. The stream stays open and resumes by itself.
+    SecureDesktop,
+    /// Anything else, with a short message that is safe to show.
+    Failed(String),
+}
+
+pub trait Capture: Send {
+    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
+    fn grab(&mut self, display: &DisplayInfo) -> Result<RawFrame, CaptureError>;
+}
+
+/// An input event as the agent sends it (`packages/protocol` `InputEvent`, already normalised there).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InputEvent {
+    MouseMove { x: u32, y: u32 },
+    MouseButton { button: u8, down: bool, x: u32, y: u32 },
+    Wheel { dx: i32, dy: i32 },
+    Key { code: String, down: bool },
+    Text { text: String },
+    Special { key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputError {
+    /// The key code is not in the table for this platform.
+    UnknownKey,
+    /// The helper does not do this here (for example Ctrl+Alt+Del attended).
+    Unsupported,
+    /// macOS Accessibility has not been granted.
+    Permission,
+    Failed(String),
+}
+
+pub trait Injector: Send {
+    /// `display` is the display being viewed: normalised coordinates 0..=65535 map onto it.
+    fn inject(&mut self, ev: &InputEvent, display: &DisplayInfo) -> Result<(), InputError>;
+    /// Release every key and mouse button this injector pressed and has not released.
+    fn release_all(&mut self);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonSpec {
+    pub name: String,
+    pub label: String,
+}
+
+/// What the banner reports back. Delivered from any thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BannerEvent {
+    /// The window is on screen and visible.
+    Shown,
+    /// The window was closed or hidden by anything other than `hide()`.
+    Closed,
+    Button(String),
+}
+
+pub trait Banner: Send {
+    /// Create or update the always-on-top banner. `Shown` follows (also for an update) once it is visible.
+    fn show(&mut self, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String>;
+    /// Remove it. No `Closed` event follows a requested hide.
+    fn hide(&mut self);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermKind {
+    ScreenRecording,
+    Accessibility,
+}
+
+impl PermKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            PermKind::ScreenRecording => "screen_recording",
+            PermKind::Accessibility => "accessibility",
+        }
+    }
+    pub fn parse(s: &str) -> Option<PermKind> {
+        match s {
+            "screen_recording" => Some(PermKind::ScreenRecording),
+            "accessibility" => Some(PermKind::Accessibility),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermState {
+    Granted,
+    Denied,
+    /// The system prompt was shown; the person has to answer it (and on macOS reopen the app).
+    Asking,
+}
+
+impl PermState {
+    pub fn name(self) -> &'static str {
+        match self {
+            PermState::Granted => "granted",
+            PermState::Denied => "denied",
+            PermState::Asking => "asking",
+        }
+    }
+}
+
+pub trait Perms: Send {
+    fn check(&mut self, kind: PermKind) -> PermState;
+    /// Ask the system to prompt. Never blocks on the person's answer.
+    fn request(&mut self, kind: PermKind) -> PermState;
+}
+
+/// Everything the desk loop needs from the OS.
+pub struct Platform {
+    pub name: &'static str,
+    pub capture: Box<dyn Capture>,
+    pub injector: Box<dyn Injector>,
+    pub banner: Box<dyn Banner>,
+    pub perms: Box<dyn Perms>,
+    pub encoders: Vec<&'static str>,
+    pub features: Vec<&'static str>,
+}
+
+/// The real platform for this build. Windows and macOS use their OS implementations. Any other system (Linux, for
+/// development and tests) gets the synthetic source: a moving test pattern, a recording injector and a banner that
+/// is always "visible". It is selected by the build target, never by a flag, so a production helper cannot be
+/// switched into it.
+pub fn native(events: std::sync::mpsc::Sender<BannerEvent>) -> Platform {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[allow(clippy::needless_return)]
+    #[cfg(windows)]
+    {
+        crate::win::platform(events)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::platform(events)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        crate::synthetic::platform(events)
+    }
+}
