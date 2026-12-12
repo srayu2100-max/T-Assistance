@@ -4,6 +4,10 @@
 //          [--server-url https://<host>/functions/v1/talio-tassist] [--mac-helper path/to/universal/ta-helper]
 // Platforms: win-x64, mac-universal (default for "mac": one .app for Apple Silicon + Intel), mac-arm64, mac-x64, linux-x64.
 // mac-universal merges the arm64 and x64 Node binaries and node-datachannel prebuilds into fat Mach-O files (scripts/lib/macho.mjs).
+//          [--variant support --server-url <the function address> --launcher <ta-launch.exe built from agents/launcher>]
+// --variant support builds what Talio's Worker streams to employees (design v2-ways-to-help D-W3..D-W5): a Mac zip holding only the .app
+// and a Windows .exe = launcher + agent zip + trailer, both with the server address baked in and NO tenant, cut into <= 24 MiB parts
+// with mac.meta.json / win.meta.json (the numbers the Worker needs). Default platforms for it: win-x64,mac-universal.
 // Needs: network access to nodejs.org and the npm registry, `zip` and `tar` on PATH, and `npm install` already done.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -13,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { buildFat, readFat, verifyFat } from "./lib/macho.mjs";
 import { APP_NAME, appExecutable, compatCommand, infoPlist, runAgentCommand } from "./lib/macapp.mjs";
+import { buildWinExe, launcherVersionProblem, macSupport, supportConfig, winSupport } from "./lib/support.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_MAJOR = "22"; // the newest v22.x is resolved at build time and checked against nodejs.org's SHASUMS256.txt
@@ -30,12 +35,16 @@ const PLATFORMS = {
 const args = process.argv.slice(2);
 const opt = (name, dflt) => (args.includes(name) ? args[args.indexOf(name) + 1] : dflt);
 const ALIASES = { mac: "mac-universal" };
-const wanted = [...new Set(opt("--platform", "win-x64,mac-universal,linux-x64").split(",").map((p) => ALIASES[p] ?? p))];
+const variant = opt("--variant", "full");
+if (variant !== "full" && variant !== "support") throw new Error(`unknown --variant ${variant}`);
+const support = variant === "support";
+const wanted = [...new Set(opt("--platform", support ? "win-x64,mac-universal" : "win-x64,mac-universal,linux-x64").split(",").map((p) => ALIASES[p] ?? p))];
 const serverUrl = opt("--server-url", "https://talio.example.invalid/functions/v1/talio-tassist");
 const macHelper = opt("--mac-helper", process.env.TA_HELPER_MAC_UNIVERSAL);
 const outDir = resolve(root, opt("--out", "dist-packages"));
 const cacheDir = join(outDir, ".cache"); // downloads (node runtimes, npm tarballs); git-ignored
 for (const p of wanted) if (!PLATFORMS[p]) throw new Error(`unknown platform ${p}`);
+if (support) for (const p of wanted) if (p !== "win-x64" && p !== "mac-universal") throw new Error(`the support variant is built for win-x64 and mac-universal only, not ${p}`);
 
 const sha256 = (file) => new Promise((ok, fail) => { const h = createHash("sha256"); createReadStream(file).on("data", (d) => h.update(d)).on("error", fail).on("end", () => ok(h.digest("hex"))); });
 const run = (cmd, a, o = {}) => execFileSync(cmd, a, { stdio: ["ignore", "pipe", "inherit"], ...o }).toString();
@@ -81,7 +90,7 @@ const launchers = {
   "win-x64": `@echo off\r\ncd /d "%~dp0"\r\ntitle T-Assistance Agent\r\n".\\node\\node.exe" ".\\app\\main.mjs" %*\r\necho.\r\npause\r\n`,
   unix: `#!/bin/sh\ncd "$(dirname "$0")" || exit 1\n./node/node ./app/main.mjs "$@"\nstatus=$?\necho\nprintf 'Press Enter to close. '\nread _\nexit $status\n`,
 };
-const configTemplate = {
+const configTemplate = support ? JSON.parse(supportConfig(serverUrl)) : {
   transport: "talio",
   serverUrl,
   tenant: "REPLACE_WITH_YOUR_16_CHARACTER_TENANT_KEY",
@@ -139,6 +148,14 @@ ${p === "mac-universal" ? `Files: ${APP_NAME}.app (Contents/Resources: agent.con
 
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+/** The Windows launcher (agents/launcher, built with `cargo build --release --target x86_64-pc-windows-gnu`); required for the win-x64 support build. */
+function resolveLauncher() {
+  const f = opt("--launcher", process.env.TA_LAUNCHER_WIN);
+  if (!f || !existsSync(resolve(f))) throw new Error("the Windows support build needs the launcher: build agents/launcher (cargo build --release --target x86_64-pc-windows-gnu) and pass --launcher <ta-launch.exe> (or env TA_LAUNCHER_WIN)");
+  const bad = launcherVersionProblem(readFileSync(join(root, "agents/launcher/Cargo.toml"), "utf8"), version);
+  if (bad) throw new Error(bad);
+  return resolve(f);
+}
 const manifest = { version, node: nodeVersion, nodeDatachannel: ndcVersion, generatedAt: new Date().toISOString(), packages: [] };
 const nativeDir = (n) => join(cacheDir, `native-${n}-${ndcVersion}`);
 
@@ -187,7 +204,8 @@ for (const name of wanted) {
   console.log(`== ${name}`);
   const stage = join(outDir, name);
   rmSync(stage, { recursive: true, force: true });
-  const top = join(stage, TOP);
+  // the support variant has no top folder: the Mac zip holds only the .app, and the Windows payload is unpacked by the launcher as it is
+  const top = support ? stage : join(stage, TOP);
   mkdirSync(top, { recursive: true });
   const config = JSON.stringify(configTemplate, null, 2) + "\n";
   const readmeText = readme(name, name).replace(/\n/g, name === "win-x64" ? "\r\n" : "\n");
@@ -229,9 +247,11 @@ for (const name of wanted) {
       if (!(slices.includes("arm64") && slices.includes("x86_64"))) throw new Error(`--mac-helper must be a universal binary (arm64 + x86_64), found: ${slices.join(", ") || "thin"}`);
       writeFileSync(join(app, "MacOS", "ta-helper"), helper, { mode: 0o755 });
     } else console.warn("   note: no --mac-helper given; this package has no ta-helper (see README of the release workflow)");
-    writeFileSync(join(top, "README.txt"), readmeText);
-    writeFileSync(join(top, p.launcher), compatCommand, { mode: 0o755 });
-    chmodSync(join(top, p.launcher), 0o755);
+    if (!support) {
+      writeFileSync(join(top, "README.txt"), readmeText);
+      writeFileSync(join(top, p.launcher), compatCommand, { mode: 0o755 });
+      chmodSync(join(top, p.launcher), 0o755);
+    }
   } else {
     mkdirSync(join(top, "app", "node_modules", "@node-datachannel", p.native), { recursive: true });
     mkdirSync(join(top, "node"), { recursive: true });
@@ -241,10 +261,35 @@ for (const name of wanted) {
     for (const f of ["node_datachannel.node", "package.json"]) copyFileSync(join(src, f), join(dest, f));
     copyFileSync(bundle, join(top, "app", "main.mjs"));
     writeFileSync(join(top, "agent.config.json"), config);
-    writeFileSync(join(top, "README.txt"), readmeText);
-    const launcher = name === "win-x64" ? launchers["win-x64"] : launchers.unix;
-    writeFileSync(join(top, p.launcher), launcher, { mode: name === "win-x64" ? 0o644 : 0o755 });
-    if (name !== "win-x64") chmodSync(join(top, p.launcher), 0o755);
+    if (!support) {
+      writeFileSync(join(top, "README.txt"), readmeText);
+      const launcher = name === "win-x64" ? launchers["win-x64"] : launchers.unix;
+      writeFileSync(join(top, p.launcher), launcher, { mode: name === "win-x64" ? 0o644 : 0o755 });
+      if (name !== "win-x64") chmodSync(join(top, p.launcher), 0o755);
+    }
+  }
+
+  if (support) {
+    // The employee's download: parts of at most 24 MiB + the numbers the Worker needs (mac.meta.json / win.meta.json).
+    if (name === "mac-universal") {
+      const zipPath = join(outDir, "support-mac.zip");
+      rmSync(zipPath, { force: true });
+      run("zip", ["-X", "-q", "-r", zipPath, `${APP_NAME}.app`], { cwd: stage });
+      const meta = await macSupport({ zipPath, outDir, appName: APP_NAME });
+      manifest.packages.push({ version, platform: "support-mac", file: meta.file, size: meta.size, sha256: meta.sha256, parts: meta.parts.length });
+      console.log(`   support-mac.zip ${meta.size} bytes in ${meta.parts.length} parts (central directory at ${meta.cdOffset})`);
+    } else {
+      const payload = join(outDir, "support-win-payload.zip");
+      rmSync(payload, { force: true });
+      run("zip", ["-X", "-q", "-r", payload, "node", "app", "agent.config.json"], { cwd: stage });
+      const exe = await buildWinExe(readFileSync(resolveLauncher()), readFileSync(payload));
+      rmSync(payload, { force: true });
+      writeFileSync(join(outDir, "support-win.exe"), exe);
+      const meta = await winSupport({ exe, outDir });
+      manifest.packages.push({ version, platform: "support-win", file: meta.file, size: meta.size, sha256: meta.sha256, parts: meta.parts.length });
+      console.log(`   support-win.exe ${meta.size} bytes in ${meta.parts.length} parts`);
+    }
+    continue;
   }
 
   const zipName = `T-Assistance-Agent-${version}-${name}.zip`;

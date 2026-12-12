@@ -142,19 +142,21 @@ describe("zipAppendEntry", () => {
 
 describe("parts", () => {
   it("planParts ends the data parts at cdOffset and gives the directory its own part", () => {
-    const M = 24 * 1024 * 1024, total = 3 * M + 1234 + 300, cd = 3 * M + 1234;
+    const M = 24 * 1024 * 1024, total = 3 * M + 1234 + 300 + 22, cd = 3 * M + 1234;
     const plan = planParts(total, cd);
-    expect(plan.map((x) => x.role)).toEqual(["data", "data", "data", "data", "cd"]);
+    expect(plan.map((x) => x.role)).toEqual(["data", "data", "data", "data", "cd", "end"]);
     expect(plan.every((x) => x.end - x.start <= PART_MAX_BYTES)).toBe(true);
-    expect(plan[3]).toEqual({ start: 3 * M, end: cd, role: "data" }); expect(plan[4]).toEqual({ start: cd, end: total, role: "cd" });
+    expect(plan[3]).toEqual({ start: 3 * M, end: cd, role: "data" }); expect(plan[4]).toEqual({ start: cd, end: total - 22, role: "cd" }); expect(plan[5]).toEqual({ start: total - 22, end: total, role: "end" });
     expect(planParts(50, null, 20).map((x) => x.end - x.start)).toEqual([20, 20, 10]);
   });
   it("macMetaProblem catches parts that do not add up", () => {
-    const ok: MacMeta = { file: "f", size: 1000 + 200 + 22, sha256: "0".repeat(64), cdOffset: 1000, cdSize: 200, entries: 3, joinPath: "a/join.json", dosTime: 0, dosDate: 0,
-      parts: [{ name: "d0", size: 1000, sha256: "0".repeat(64), role: "data" }, { name: "cd", size: 200, sha256: "0".repeat(64), role: "cd" }] };
+    const h = "0".repeat(64);
+    const ok: MacMeta = { file: "f", size: 1000 + 200 + 22, sha256: h, cdOffset: 1000, cdSize: 200, entries: 3, joinPath: "a/join.json", dosTime: 0, dosDate: 0,
+      parts: [{ name: "d0", size: 1000, sha256: h, role: "data" }, { name: "cd", size: 200, sha256: h, role: "cd" }, { name: "end", size: 22, sha256: h, role: "end" }] };
     expect(macMetaProblem(ok)).toBeNull();
     expect(macMetaProblem({ ...ok, cdOffset: 999 })).toMatch(/cdOffset/);
-    expect(macMetaProblem({ ...ok, parts: [ok.parts[1]!, ok.parts[0]!] })).not.toBeNull();
+    expect(macMetaProblem({ ...ok, parts: [ok.parts[1]!, ok.parts[0]!, ok.parts[2]!] })).not.toBeNull();
+    expect(macMetaProblem({ ...ok, parts: ok.parts.slice(0, 2) })).toMatch(/end record/);
     expect(macMetaProblem({ ...ok, size: 5 })).toMatch(/size/);
   });
 });

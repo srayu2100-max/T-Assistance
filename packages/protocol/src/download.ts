@@ -166,29 +166,38 @@ export function zipAppendEntry(meta: ZipAppendMeta, name: string, bytes: Uint8Ar
 export interface PartInfo { name: string; size: number; sha256: string }
 export interface MacMeta {
   file: string; size: number; sha256: string; cdOffset: number; cdSize: number; entries: number; joinPath: string; dosTime: number; dosDate: number;
-  parts: Array<PartInfo & { role: "data" | "cd" }>;
+  /** `data` parts end exactly at cdOffset; `cd` holds the central directory (cdSize bytes); `end` is the old 22-byte end record (only the plain download pipes it). */
+  parts: Array<PartInfo & { role: "data" | "cd" | "end" }>;
 }
 export interface WinMeta { file: string; size: number; sha256: string; parts: PartInfo[] }
 
-/** The split of a file into part sizes: every part is at most `max`. For a Mac zip the data parts end exactly at `cdOffset` and the directory is its own part. */
-export function planParts(total: number, cdOffset: number | null, max = PART_MAX_BYTES): Array<{ start: number; end: number; role: "data" | "cd" }> {
-  const out: Array<{ start: number; end: number; role: "data" | "cd" }> = [];
+/**
+ * The split of a file into parts of at most `max` bytes. For a Mac zip (`cdOffset` given) the data parts end exactly at `cdOffset`, the central
+ * directory is its own part and the 22-byte end record another: the token download pipes the directory but not the old end record (it writes
+ * its own), while the plain download pipes all of them.
+ */
+export function planParts(total: number, cdOffset: number | null, max = PART_MAX_BYTES, endLen = 22): Array<{ start: number; end: number; role: "data" | "cd" | "end" }> {
+  const out: Array<{ start: number; end: number; role: "data" | "cd" | "end" }> = [];
   const dataEnd = cdOffset ?? total;
   for (let s = 0; s < dataEnd; s += max) out.push({ start: s, end: Math.min(dataEnd, s + max), role: "data" });
   if (cdOffset !== null) {
-    if (total - cdOffset > max) throw new Error("the central directory is larger than one part");
-    out.push({ start: cdOffset, end: total, role: "cd" });
+    const cdEnd = total - endLen;
+    if (cdEnd - cdOffset > max || cdEnd < cdOffset) throw new Error("the central directory is larger than one part");
+    out.push({ start: cdOffset, end: cdEnd, role: "cd" }, { start: cdEnd, end: total, role: "end" });
   }
   return out;
 }
 /** Sanity check of a Mac meta before the Worker trusts it: the parts add up and the data parts end at cdOffset. */
 export function macMetaProblem(m: MacMeta): string | null {
-  const data = m.parts.filter((p) => p.role === "data"), cd = m.parts.filter((p) => p.role === "cd");
+  const data = m.parts.filter((p) => p.role === "data"), cd = m.parts.filter((p) => p.role === "cd"), end = m.parts.filter((p) => p.role === "end");
   if (cd.length !== 1 || cd[0]!.size !== m.cdSize) return "the central directory is not exactly one part";
+  if (end.length !== 1 || end[0]!.size !== 22) return "the end record is not exactly one 22-byte part";
   if (data.reduce((a, p) => a + p.size, 0) !== m.cdOffset) return "the data parts do not end at cdOffset";
   if (m.parts.some((p) => p.size > PART_MAX_BYTES || p.size < 1)) return "a part is empty or larger than 24 MiB";
-  if (m.parts.length > 6) return "more than 6 parts";
-  if (!m.parts.every((p, i) => (i < m.parts.length - 1 ? p.role === "data" : p.role === "cd"))) return "parts are not in order";
+  if (m.parts.length > 8) return "more than 8 parts";
+  const order = m.parts.map((p) => p.role).join(",");
+  if (!/^(data,)+cd,end$/.test(order)) return "parts are not in order (data..., cd, end)";
   if (m.cdOffset + m.cdSize + 22 !== m.size) return "size does not match the end record";
+  if (m.parts.reduce((a, p) => a + p.size, 0) !== m.size) return "parts do not add up to the size";
   return null;
 }
