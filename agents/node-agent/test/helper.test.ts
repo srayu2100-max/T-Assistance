@@ -121,8 +121,8 @@ describe("helper messages are untrusted output", () => {
   it("accepts every message of design 3.6 in its exact shape", () => {
     const ok: unknown[] = [
       { t: "hello", version: 1, platform: "windows", encoders: ["h264", "jpeg"], features: ["banner"] },
-      { t: "displays", list: [{ id: 0 }] },
-      { t: "capture.started", display: 0, width: 10 },
+      { t: "displays", list: [{ id: 0, name: "Main", width: 1920, height: 1080, primary: true }] },
+      { t: "capture.started", display: 0, width: 10, height: 10, fps: 15, codec: "jpeg" },
       { t: "capture.stopped", reason: "error" },
       { t: "banner.shown" },
       { t: "banner.closed" },
@@ -130,7 +130,7 @@ describe("helper messages are untrusted output", () => {
       { t: "consent.result", granted: ["view"] },
       { t: "consent.result", granted: null },
       { t: "sas.typed", digits: "123456" },
-      { t: "permission", kind: "screen", state: "granted" },
+      { t: "permission", kind: "screen_recording", state: "granted" },
       { t: "presence", present: true, locked: false, idleS: 4, user: "u" },
       { t: "secure_desktop", active: true },
       { t: "help.request", problem: "my printer" },
@@ -161,6 +161,18 @@ describe("helper messages are untrusted output", () => {
       { t: "help.request", problem: "x".repeat(2001) },
       { t: "error", code: "x" },
       { t: "capture.started", display: 64 },
+      // M2 review L4: every capture and display field is checked against the protocol limits.
+      { t: "capture.started", display: 0, width: 0, height: 10, fps: 15, codec: "jpeg" },
+      { t: "capture.started", display: 0, width: 8193, height: 10, fps: 15, codec: "jpeg" },
+      { t: "capture.started", display: 0, width: 10, height: 10, fps: 31, codec: "jpeg" },
+      { t: "capture.started", display: 0, width: 10, height: 10, fps: 15, codec: "vp9" },
+      { t: "displays", list: [{ id: 64, name: "x", width: 1, height: 1, primary: true }] },
+      { t: "displays", list: [{ id: 0, name: "x".repeat(201), width: 1, height: 1, primary: true }] },
+      { t: "displays", list: [{ id: 0, name: "x", width: 0, height: 1, primary: true }] },
+      { t: "displays", list: [{ id: 0, name: "x", width: 1, height: 8193, primary: true }] },
+      { t: "displays", list: [{ id: 0, name: "x", width: 1, height: 1, primary: "yes" }] },
+      { t: "permission", kind: "camera", state: "granted" },
+      { t: "permission", kind: "accessibility", state: "maybe" },
     ];
     for (const m of bad) expect(() => parseHelperMessage(m), JSON.stringify(m)).toThrow(HelperProtocolError);
   });
@@ -193,11 +205,13 @@ describe("HelperClient with the fake helper", () => {
     expect(client.state).toBe("ready");
     expect(client.send({ t: "displays" })).toBe(true);
     await until(() => messages.length === 1);
-    expect(messages[0]).toEqual({ t: "displays", list: [{ id: 0, width: 800, height: 600 }] });
+    expect(messages[0]).toEqual({ t: "displays", list: [{ id: 0, name: "Fake display", width: 64, height: 64, primary: true }] });
+    client.send({ t: "banner.show", lines: ["x"], buttons: [] });
+    await until(() => messages.some((m) => m.t === "banner.shown"));
     client.send({ t: "capture.start", display: 0, fps: 5, maxWidth: 800, codecs: ["jpeg"] });
-    await until(() => videos.length === 1);
-    expect(videos[0]!.header).toMatchObject({ codec: VIDEO_CODEC_JPEG, flags: VIDEO_FLAG_KEYFRAME, width: 4, height: 2, seq: 7, ts: 123 });
-    expect([...videos[0]!.data]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
+    await until(() => videos.length >= 1);
+    expect(videos[0]!.header).toMatchObject({ codec: VIDEO_CODEC_JPEG, flags: VIDEO_FLAG_KEYFRAME, width: 64, height: 64, seq: 0 });
+    expect([...videos[0]!.data.subarray(0, 2)]).toEqual([0xff, 0xd8]);
     await client.stop();
     expect(client.state).toBe("stopped");
     expect(client.send({ t: "displays" })).toBe(false);
@@ -288,17 +302,27 @@ describe("selfCheckJob", () => {
 
 // The real Rust binary (Linux build), when `cargo build -p ta-helper` has been run in agents/.
 const REAL = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "target", "debug", "ta-helper");
-describe.skipIf(!existsSync(REAL) || process.platform === "win32")("HelperClient with the real ta-helper desk skeleton", () => {
-  it("handshakes, lists no displays, refuses capture, and exits when stdin closes", async () => {
+describe.skipIf(!existsSync(REAL) || process.platform === "win32")("HelperClient with the real ta-helper desk (synthetic Linux platform)", () => {
+  it("handshakes, lists the synthetic display, needs the banner, then streams real JPEG frames", async () => {
     const messages: HelperMessage[] = [];
-    const client = new HelperClient({ helperPath: REAL, onMessage: (m) => messages.push(m) });
+    const videos: VideoFrame[] = [];
+    const client = new HelperClient({ helperPath: REAL, onMessage: (m) => messages.push(m), onVideo: (v) => videos.push(v) });
     const hello = await client.start();
-    expect(hello).toMatchObject({ version: HELPER_PROTOCOL_VERSION, platform: "linux", encoders: [] });
+    expect(hello).toMatchObject({ version: HELPER_PROTOCOL_VERSION, platform: "linux", encoders: ["jpeg"] });
     client.send({ t: "displays" });
-    client.send({ t: "capture.start", display: 0, fps: 5, maxWidth: 800, codecs: ["jpeg"] });
+    client.send({ t: "capture.start", display: 0, fps: 20, maxWidth: 320, codecs: ["jpeg"] });
     await until(() => messages.length === 2);
-    expect(messages[0]).toEqual({ t: "displays", list: [] });
-    expect(messages[1]).toMatchObject({ t: "error", code: "unsupported" });
+    expect(messages[0]).toEqual({ t: "displays", list: [{ id: 0, name: "Synthetic display", width: 320, height: 200, primary: true }] });
+    expect(messages[1]).toMatchObject({ t: "error", code: "banner_required" });
+    client.send({ t: "banner.show", lines: ["Right now: a technician is viewing your screen"], buttons: [{ name: "stop", label: "Stop" }] });
+    await until(() => messages.some((m) => m.t === "banner.shown"));
+    client.send({ t: "capture.start", display: 0, fps: 20, maxWidth: 320, codecs: ["jpeg"] });
+    await until(() => videos.length >= 3);
+    expect(messages.find((m) => m.t === "capture.started")).toEqual({ t: "capture.started", display: 0, width: 320, height: 200, fps: 20, codec: "jpeg" });
+    expect(videos[0]?.header).toMatchObject({ codec: VIDEO_CODEC_JPEG, flags: VIDEO_FLAG_KEYFRAME, width: 320, height: 200, seq: 0 });
+    expect([...(videos[0]?.data.subarray(0, 2) ?? [])]).toEqual([0xff, 0xd8]);
+    client.send({ t: "capture.stop" });
+    await until(() => messages.some((m) => m.t === "capture.stopped"));
     await client.stop();
   });
   it("the job subcommand refuses to run off Windows (selfCheck fails closed)", async () => {

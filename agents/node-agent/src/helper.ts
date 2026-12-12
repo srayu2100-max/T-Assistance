@@ -153,12 +153,20 @@ export function parseVideoFrame(payload: Buffer): VideoFrame {
   if (header.codec !== VIDEO_CODEC_H264 && header.codec !== VIDEO_CODEC_JPEG) throw new HelperProtocolError(`unknown codec ${header.codec}`);
   if ((header.flags & ~VIDEO_FLAG_KEYFRAME) !== 0) throw new HelperProtocolError("unknown video flags");
   if (header.display > 63) throw new HelperProtocolError("display out of range");
-  if (header.width < 1 || header.height < 1 || header.width > LIMITS.screenMaxWidth * 2 || header.height > LIMITS.screenMaxWidth * 2) {
+  if (header.width < 1 || header.height < 1 || header.width > 8192 || header.height > 8192) {
     throw new HelperProtocolError("video dimensions out of range");
   }
   const data = payload.subarray(VIDEO_HEADER_BYTES);
   if (data.length > LIMITS.screenMaxFrameBytes) throw new HelperProtocolError("video frame too large");
   return { header, data };
+}
+
+export interface HelperDisplay {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
 }
 
 export interface HelperHello {
@@ -170,15 +178,15 @@ export interface HelperHello {
 
 export type HelperMessage =
   | ({ t: "hello" } & HelperHello)
-  | { t: "displays"; list: Record<string, unknown>[] }
-  | { t: "capture.started"; [k: string]: unknown }
+  | { t: "displays"; list: HelperDisplay[] }
+  | { t: "capture.started"; display: number; width: number; height: number; fps: number; codec: "jpeg" | "h264" }
   | { t: "capture.stopped"; reason: string }
   | { t: "banner.shown" }
   | { t: "banner.closed" }
-  | { t: "banner.button"; name: "stop" | "end" | "chat" }
+  | { t: "banner.button"; name: "stop" | "stop_control" | "end" | "chat" }
   | { t: "consent.result"; granted: string[] | null }
   | { t: "sas.typed"; digits: string }
-  | { t: "permission"; kind: string; state: string }
+  | { t: "permission"; kind: "screen_recording" | "accessibility"; state: "granted" | "denied" | "asking" }
   | { t: "presence"; present: boolean; locked: boolean; idleS: number; user: string }
   | { t: "secure_desktop"; active: boolean }
   | { t: "help.request"; problem: string }
@@ -202,11 +210,21 @@ export function parseHelperMessage(v: unknown): HelperMessage {
       if (!isStrList(v.encoders, 16, 32) || !isStrList(v.features, 64, 64)) return bad("bad hello lists");
       return { t: "hello", version: v.version, platform: v.platform, encoders: v.encoders, features: v.features };
     case "displays":
-      if (!Array.isArray(v.list) || v.list.length > 64 || !v.list.every(isObj)) return bad("bad displays");
-      return { t: "displays", list: v.list as Obj[] };
+      if (!Array.isArray(v.list) || v.list.length > 16) return bad("bad displays");
+      // Only the known fields are copied, each checked against the protocol limits (M2 review L4).
+      return {
+        t: "displays",
+        list: v.list.map((d): HelperDisplay => {
+          if (!isObj(d) || !isNat(d.id, 63) || !isStr(d.name, LIMITS.shortTextChars) || !isNat(d.width, 8192) || !isNat(d.height, 8192) || d.width < 1 || d.height < 1 || typeof d.primary !== "boolean") {
+            return bad("bad display entry");
+          }
+          return { id: d.id, name: d.name, width: d.width, height: d.height, primary: d.primary };
+        }),
+      };
     case "capture.started": {
-      if (v.display !== undefined && !isNat(v.display, 63)) return bad("bad display");
-      return { ...(v as Obj), t: "capture.started" };
+      if (!isNat(v.display, 63) || !isNat(v.width, 8192) || !isNat(v.height, 8192) || v.width < 1 || v.height < 1) return bad("bad capture.started");
+      if (!isNat(v.fps, LIMITS.screenMaxFps) || v.fps < 1 || (v.codec !== "jpeg" && v.codec !== "h264")) return bad("bad capture.started");
+      return { t: "capture.started", display: v.display, width: v.width, height: v.height, fps: v.fps, codec: v.codec };
     }
     case "capture.stopped":
       if (!isStr(v.reason, 64)) return bad("bad reason");
@@ -215,7 +233,7 @@ export function parseHelperMessage(v: unknown): HelperMessage {
     case "banner.closed":
       return { t: v.t };
     case "banner.button":
-      if (v.name !== "stop" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
+      if (v.name !== "stop" && v.name !== "stop_control" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
       return { t: "banner.button", name: v.name };
     case "consent.result":
       if (v.granted !== null && !isStrList(v.granted, 32, 32)) return bad("bad consent result");
@@ -224,7 +242,7 @@ export function parseHelperMessage(v: unknown): HelperMessage {
       if (typeof v.digits !== "string" || !/^\d{1,12}$/.test(v.digits)) return bad("bad sas digits");
       return { t: "sas.typed", digits: v.digits };
     case "permission":
-      if (!isStr(v.kind, 32) || !isStr(v.state, 32)) return bad("bad permission");
+      if ((v.kind !== "screen_recording" && v.kind !== "accessibility") || (v.state !== "granted" && v.state !== "denied" && v.state !== "asking")) return bad("bad permission");
       return { t: "permission", kind: v.kind, state: v.state };
     case "presence":
       if (typeof v.present !== "boolean" || typeof v.locked !== "boolean" || !isNat(v.idleS, 31_536_000) || !isStr(v.user, 256)) return bad("bad presence");

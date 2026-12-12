@@ -12,7 +12,22 @@
 //   badvideo       answers hello, then sends a video frame with an unknown codec
 //   badjson        answers hello, then sends kind 1 with bytes that are not JSON
 //   hugejson       answers hello, then declares a 70 KiB JSON frame
-import { appendFileSync } from "node:fs";
+//   nobanner       like normal, but never confirms the banner (banner.shown)
+//
+// Screen (normal mode): banner.show -> banner.shown; capture.start needs the banner, answers capture.started (64x64,
+// codec h264 when asked and FAKE_HELPER_CODEC is not "jpeg") and then loops the fixture frames (test/fixtures)
+// every FAKE_HELPER_INTERVAL_MS (default 20) until capture.stop. Every input event is logged as "input <json>".
+// FAKE_HELPER_CMD, if set, is a file; every line appended to it is sent to the agent verbatim (JSON frames), so a test
+// can make the fake press a banner button or close the banner at a chosen moment. FAKE_HELPER_BIG makes each frame
+// that many bytes, to fill the data channel.
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isKeyAccessUnit, splitAccessUnits } from "./annexb.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const H264 = splitAccessUnits(readFileSync(join(here, "..", "fixtures", "pattern.h264")));
+const JPEG = readFileSync(join(here, "..", "fixtures", "pattern.jpg"));
 
 const mode = process.env.FAKE_HELPER_MODE ?? "normal";
 const log = (line) => {
@@ -81,18 +96,75 @@ if (process.argv[2] === "job") {
       return;
     }
     if (mode === "crash") process.exit(3);
-    if (msg.t === "displays") out(json({ t: "displays", list: [{ id: 0, width: 800, height: 600 }] }));
-    else if (msg.t === "capture.start") {
-      out(json({ t: "capture.started", display: 0, width: 4, height: 2, fps: 1, codec: "jpeg" }));
+    if (msg.t === "displays") out(json({ t: "displays", list: [{ id: 0, name: "Fake display", width: 64, height: 64, primary: true }] }));
+    else if (msg.t === "banner.show") {
+      bannerUp = true;
+      if (mode !== "nobanner") out(json({ t: "banner.shown" }));
+    } else if (msg.t === "banner.hide") {
+      bannerUp = false;
+      stopCapture("requested");
+    } else if (msg.t === "capture.start") {
+      if (!bannerUp || mode === "nobanner") return out(json({ t: "error", code: "banner_required", message: "no banner" }));
+      const h264 = Array.isArray(msg.codecs) && msg.codecs.includes("h264") && process.env.FAKE_HELPER_CODEC !== "jpeg";
+      out(json({ t: "capture.started", display: msg.display, width: 64, height: 64, fps: msg.fps, codec: h264 ? "h264" : "jpeg" }));
+      startCapture(h264);
+    } else if (msg.t === "capture.stop") stopCapture("requested");
+    else if (msg.t === "capture.keyframe") wantKey = true;
+    else if (msg.t === "capture.rate") log(`rate ${msg.fps}`);
+    else if (msg.t === "input") log(`input ${JSON.stringify(msg.event)}`);
+    else if (msg.t === "permission.check") {
+      const st = process.env.FAKE_HELPER_PERM ?? "granted";
+      out(json({ t: "permission", kind: "screen_recording", state: st }));
+      out(json({ t: "permission", kind: "accessibility", state: st }));
+    } else if (msg.t === "permission.request") out(json({ t: "permission", kind: msg.kind, state: "asking" }));
+    else out(json({ t: "presence", present: true, locked: false, idleS: 1, user: "tester" }));
+  }
+  let bannerUp = false;
+  let wantKey = false;
+  let timer;
+  function stopCapture(reason) {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = undefined;
+    out(json({ t: "capture.stopped", reason }));
+  }
+  function startCapture(h264) {
+    let n = 0;
+    const big = Number(process.env.FAKE_HELPER_BIG ?? 0);
+    timer = setInterval(() => {
+      const aus = h264 ? H264 : [JPEG];
+      let data = aus[n % aus.length];
+      let key = h264 ? isKeyAccessUnit(data) : true;
+      if (wantKey && h264) {
+        // A requested keyframe: jump to the next IDR of the clip.
+        while (!isKeyAccessUnit(aus[n % aus.length])) n++;
+        data = aus[n % aus.length];
+        key = true;
+      }
+      wantKey = false;
+      if (big) data = Buffer.concat([data, Buffer.alloc(big)]);
       const header = Buffer.alloc(16);
-      header[0] = 2; // jpeg
-      header[1] = 1; // keyframe
+      header[0] = h264 ? 1 : 2;
+      header[1] = key ? 1 : 0;
       header.writeUInt16BE(0, 2);
-      header.writeUInt16BE(4, 4);
-      header.writeUInt16BE(2, 6);
-      header.writeUInt32BE(7, 8);
-      header.writeUInt32BE(123, 12);
-      out(frame(2, Buffer.concat([header, Buffer.from([0xff, 0xd8, 0xff, 0xd9])])));
-    } else out(json({ t: "presence", present: true, locked: false, idleS: 1, user: "tester" }));
+      header.writeUInt16BE(64, 4);
+      header.writeUInt16BE(64, 6);
+      header.writeUInt32BE(n, 8);
+      header.writeUInt32BE(n * 20, 12);
+      out(frame(2, Buffer.concat([header, data])));
+      n++;
+    }, Number(process.env.FAKE_HELPER_INTERVAL_MS ?? 20));
+  }
+  // Test hook: lines appended to FAKE_HELPER_CMD are forwarded to the agent.
+  if (process.env.FAKE_HELPER_CMD) {
+    let seen = 0;
+    setInterval(() => {
+      const f = process.env.FAKE_HELPER_CMD;
+      if (!existsSync(f) || statSync(f).size <= seen) return;
+      const text = readFileSync(f, "utf8");
+      const fresh = text.slice(seen);
+      seen = text.length;
+      for (const line of fresh.split("\n")) if (line.trim()) out(json(JSON.parse(line)));
+    }, 10).unref();
   }
 } else process.exit(2);
