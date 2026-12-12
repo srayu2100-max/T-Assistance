@@ -1,12 +1,16 @@
-import { ALL_CAPABILITIES, SAS_GATED, type Capability } from "@t-assistance/protocol";
+import { ALL_CAPABILITIES, SAS_GATED_V2, type Capability } from "@t-assistance/protocol";
 
 export const CAPABILITY_LABELS: Record<Capability, { label: string; help: string }> = {
   view: { label: "View screen", help: "See the employee's screen (browser sharing only)." },
+  control: { label: "Remote control", help: "Use the employee's mouse and keyboard (protocol 3 agents only)." },
   chat: { label: "Chat", help: "Exchange text messages with the employee." },
   sysinfo: { label: "System information", help: "Read hardware, OS, disk, network and user information." },
   shell: { label: "Command shell", help: "Run commands as the employee. Every command is logged." },
   files_push: { label: "Send files", help: "Send files to the employee's Downloads/T-Assistance folder." },
   files_pull: { label: "Request files", help: "Ask for files; the employee approves each one." },
+  files_manage: { label: "Manage files", help: "Rename, create folders and delete to the Recycle Bin or Trash (protocol 3 agents only)." },
+  registry_write: { label: "Change the registry", help: "Write to the Windows registry (protocol 3 agents only)." },
+  elevated: { label: "Run as administrator", help: "Run as SYSTEM or root; unattended sessions only (protocol 3 agents only)." },
 };
 
 export function capabilityLabel(c: Capability): string {
@@ -33,7 +37,7 @@ export type ToolState = { enabled: true } | { enabled: false; reason: string };
 export function toolState(cap: Capability, effective: readonly Capability[], consented: readonly Capability[], sasConfirmed: boolean): ToolState {
   if (effective.includes(cap)) return { enabled: true };
   if (!consented.includes(cap)) return { enabled: false, reason: `The employee has not allowed "${capabilityLabel(cap)}". You can ask for it from the participants panel.` };
-  if (SAS_GATED.includes(cap) && !sasConfirmed) return { enabled: false, reason: "Waiting for the employee to confirm the security code." };
+  if (SAS_GATED_V2.includes(cap) && !sasConfirmed) return { enabled: false, reason: "Waiting for the employee to confirm the security code." };
   return { enabled: false, reason: "Not available right now." };
 }
 

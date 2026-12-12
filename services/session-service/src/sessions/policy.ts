@@ -1,5 +1,5 @@
 import {
-  SAS_GATED,
+  SAS_GATED_V2,
   type Capability,
   type EndpointKind,
   type Participant,
@@ -28,7 +28,7 @@ export function effectiveCaps(
   endpointKind: EndpointKind,
 ): Capability[] {
   const base = intersect(p.ceiling, p.consent, ENDPOINT_CAPABILITIES[endpointKind]);
-  return p.sasConfirmed ? base : base.filter((c) => !SAS_GATED.includes(c));
+  return p.sasConfirmed ? base : base.filter((c) => !SAS_GATED_V2.includes(c));
 }
 
 export interface CeilingInput {

@@ -136,7 +136,7 @@ const cts: Case[] = [
       summary: { op: "shell.exec", shell: "sh", commandRedacted: "ls", commandSha256: sha, commandLength: 2 },
     },
     invalid: [
-      ["capability view", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "view", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: 1 } }],
+      ["capability elevated", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "elevated", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: 1 } }],
       ["bad hash", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "shell", op: "shell.exec", summary: { op: "shell.exec", shell: "sh", commandRedacted: "ls", commandSha256: "zz", commandLength: 2 } }],
     ],
   },
