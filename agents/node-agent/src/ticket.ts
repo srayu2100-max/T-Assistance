@@ -6,11 +6,21 @@
 // tenant key from the last link join, for a later code prompt.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { JOIN_FILE, JOIN_TICKET_MAX_BYTES, LIMITS, parseTicket } from "@t-assistance/protocol";
 
 export const PENDING_FILE = "pending-join.json";
 export const STATE_FILE = "state.json";
+/** The environment variable in which the Windows launcher names this download's own file (never the token, never an argument). */
+export const PENDING_ENV = "TA_PENDING_JOIN";
+const PENDING_NAME_RE = /^pending-join-[0-9a-f]{16}\.json$/;
+/** The file name from the launcher's environment variable, or undefined (absent or not exactly the expected shape: no path can get through). */
+export function pendingNameFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
+  const v = env[PENDING_ENV];
+  return typeof v === "string" && PENDING_NAME_RE.test(v) ? v : undefined;
+}
+/** Review L6: the Mac ticket sits in the bundle's own Resources folder, next to the BUNDLED agent.config.json, whichever config file was chosen. */
+export function bundleResourcesDir(bundledConfigFile: string): string { return dirname(bundledConfigFile); }
 
 /** `%LOCALAPPDATA%\T-Assistance`, `~/Library/Application Support/T-Assistance`, `$XDG_STATE_HOME/t-assistance`. */
 export function userDataDir(opts: { platform?: NodeJS.Platform; home: string; env?: Record<string, string | undefined> }): string {
@@ -52,6 +62,8 @@ export interface TicketSourceOptions {
   /** The folder holding agent.config.json: on a Mac this is the bundle's Contents/Resources, where join.json sits. */
   resourcesDir: string;
   userDir: string;
+  /** Review L2: this download's own pending file (`pending-join-<16 hex>.json`, from TA_PENDING_JOIN). Without it the old shared `pending-join.json` is read. */
+  pendingName?: string;
   /** Local-log hook; never receives the token. */
   note?: (what: string) => void;
 }
@@ -70,7 +82,7 @@ export class TicketStore implements JoinTicketSource {
   private state: State | undefined;
   constructor(private readonly o: TicketSourceOptions) {}
   private get stateFile() { return join(this.o.userDir, STATE_FILE); }
-  private get pendingFile() { return join(this.o.userDir, PENDING_FILE); }
+  private get pendingFile() { return join(this.o.userDir, this.o.pendingName && PENDING_NAME_RE.test(this.o.pendingName) ? this.o.pendingName : PENDING_FILE); }
 
   private load(): State {
     if (this.state) return this.state;
@@ -95,10 +107,11 @@ export class TicketStore implements JoinTicketSource {
   /** Candidates in order: the file the Windows launcher wrote, then the Mac bundle's own. The first valid, unused one wins. */
   current(): { link: string } | null {
     for (const file of [this.pendingFile, join(this.o.resourcesDir, JOIN_FILE)]) {
+      const what = file.endsWith(JOIN_FILE) ? JOIN_FILE : PENDING_FILE;   // the log names the kind of file, not the random name
       const raw = readSmall(file, JOIN_TICKET_MAX_BYTES);
-      if (!raw) { if (existsSync(file)) this.o.note?.(`${file.endsWith(PENDING_FILE) ? PENDING_FILE : JOIN_FILE} ignored (oversize or not a plain file)`); continue; }
+      if (!raw) { if (existsSync(file)) this.o.note?.(`${what} ignored (oversize or not a plain file)`); continue; }
       const t = parseTicket(raw);
-      if (!t) { this.o.note?.(`${file.endsWith(PENDING_FILE) ? PENDING_FILE : JOIN_FILE} ignored (not a valid ticket)`); continue; }
+      if (!t) { this.o.note?.(`${what} ignored (not a valid ticket)`); continue; }
       if (this.load().usedLinks.includes(linkHash(t.link))) continue;
       return { link: t.link };
     }

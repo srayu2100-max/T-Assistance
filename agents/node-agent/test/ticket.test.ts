@@ -8,7 +8,7 @@ import { ConfigError, loadAgentConfig } from "../src/config.js";
 import { LocalLog } from "../src/locallog.js";
 import { AgentSession } from "../src/session.js";
 import { TalioTransport, type JoinOutcome, type LinkHandlers, type SignalLink, type SignalTransport } from "../src/transport.js";
-import { PENDING_FILE, STATE_FILE, TicketStore, linkHash, userDataDir } from "../src/ticket.js";
+import { PENDING_ENV, PENDING_FILE, STATE_FILE, TicketStore, bundleResourcesDir, linkHash, pendingNameFromEnv, userDataDir } from "../src/ticket.js";
 import { ScriptedUi } from "../src/ui/scripted.js";
 import { until } from "./helpers/e2e.js";
 
@@ -94,6 +94,36 @@ describe("TicketStore", () => {
     expect(r.store.current()).toEqual({ link: L });
     expect(r.store.savedTenant()).toBeUndefined();
   });
+  it("L2: two downloads at once each read their own pending file, and each deletes only its own", () => {
+    const a = "pending-join-aaaaaaaaaaaaaaaa.json", b = "pending-join-bbbbbbbbbbbbbbbb.json";
+    const r = rig({ script: [] });
+    writeFileSync(join(r.userDir, a), ticket(L)); writeFileSync(join(r.userDir, b), ticket(L2));
+    const sa = new TicketStore({ resourcesDir: r.resources, userDir: r.userDir, pendingName: a }), sb = new TicketStore({ resourcesDir: r.resources, userDir: r.userDir, pendingName: b });
+    expect(sa.current()).toEqual({ link: L }); expect(sb.current()).toEqual({ link: L2 });
+    sa.consume(L);
+    expect(existsSync(join(r.userDir, a))).toBe(false); expect(existsSync(join(r.userDir, b))).toBe(true);
+    expect(sb.current()).toEqual({ link: L2 });
+  });
+  it("L2: only the exact launcher file name is taken from the environment", () => {
+    const ok = "pending-join-0123456789abcdef.json";
+    expect(pendingNameFromEnv({ [PENDING_ENV]: ok })).toBe(ok);
+    for (const bad of [undefined, "", "pending-join.json", "../pending-join-0123456789abcdef.json", "pending-join-0123456789ABCDEF.json", "pending-join-0123456789abcdef.json\u0000", "C:\\x\\pending-join-0123456789abcdef.json", "pending-join-0123456789abcdef.json/../x"]) {
+      expect(pendingNameFromEnv({ [PENDING_ENV]: bad }), String(bad)).toBeUndefined();
+    }
+    const r = rig({ script: [] });
+    expect(new TicketStore({ resourcesDir: r.resources, userDir: r.userDir, pendingName: "../x.json" }).current()).toBeNull();   // an unfit name falls back to the old file
+  });
+  it("L6: the Mac ticket is read from the bundle's Resources, whichever config file was chosen", () => {
+    const r = rig({ script: [], bundle: ticket(L2) });
+    const bundled = join(r.resources, "agent.config.json"), userConfig = join(r.base, "user-config", "agent.config.json");
+    expect(bundleResourcesDir(bundled)).toBe(r.resources);
+    // the old code took dirname(<chosen file>): a user-level config hid the ticket
+    expect(new TicketStore({ resourcesDir: join(r.base, "user-config"), userDir: r.userDir }).current()).toBeNull();
+    expect(new TicketStore({ resourcesDir: bundleResourcesDir(bundled), userDir: r.userDir }).current()).toEqual({ link: L2 });
+    void userConfig;
+    const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    expect(main).toContain("resourcesDir: bundleResourcesDir(bundledConfig)"); expect(main).not.toMatch(/resourcesDir: dirname\(file\)/);
+  });
   it("userDataDir per system", () => {
     expect(userDataDir({ platform: "win32", home: "C:\\Users\\n", env: { LOCALAPPDATA: "C:\\L" } })).toMatch(/T-Assistance$/);
     expect(userDataDir({ platform: "darwin", home: "/Users/n" })).toBe("/Users/n/Library/Application Support/T-Assistance");
@@ -161,10 +191,23 @@ describe("AgentSession joins by link", () => {
     expect(r.transport.joins.slice(0, 4).every((j) => j.link === L)).toBe(true);
     expect(r.transport.joins).toHaveLength(5);                                   // then the code prompt (a tenant is known)
     expect(r.transport.joins[4]).toMatchObject({ code: "482915736", tenant: TENANT });
-    expect(r.ui.noticeText()).toContain("already used or has expired");
+    expect(r.ui.noticeText()).toContain("IT may be waiting for this computer");   // L1: no definite answer ever came, so it does not claim "already used"
     expect(JSON.parse(readFileSync(join(r.userDir, STATE_FILE), "utf8")).usedLinks).toEqual([]);   // nothing recorded: the link may still work later
     vi.useRealTimers();
     await agent.end("employee"); await p;
+  });
+  it("L1: a lost answer followed by a 404 says the connection may have been made, not just 'already used'", async () => {
+    const r = rig({ script: [new Error("reset"), { status: 404, body: null }], bundle: ticket(), delays: [1] });
+    const res = await r.run();
+    expect(res.reason).toBe("error");
+    expect(r.ui.noticeText()).toContain("IT may be waiting for this computer");
+    expect(r.ui.noticeText()).not.toContain("already used or has expired");
+    expect(r.ui.noticeText()).toContain("talioenterprisesuite.cloud/help");
+    expect(JSON.parse(readFileSync(join(r.userDir, STATE_FILE), "utf8")).usedLinks).toEqual([linkHash(L)]);   // a 404 is definite: the link is spent
+  });
+  it("L1: a 404 as the first and only answer still says 'already used or has expired'", async () => {
+    const r = rig({ script: [{ status: 404, body: null }], bundle: ticket() });
+    await r.run(); expect(r.ui.noticeText()).toContain("already used or has expired");
   });
   it("serverUrl or a tenant inside join.json is ignored: the file is refused whole and the code prompt is used", async () => {
     const r = rig({ script: [{ status: 200, body: OK_BODY }], bundle: `{"v":1,"link":"${L}","serverUrl":"https://evil.example/f","tenant":"BBBBBBBBBBBBBBBB"}`, state: { v: 1, tenant: TENANT, usedLinks: [] } });

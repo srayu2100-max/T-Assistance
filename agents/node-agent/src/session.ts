@@ -89,6 +89,9 @@ class StartError extends Error {
 const CODE_ATTEMPTS = 3;
 const HELP_TEXT = HELP_URL.replace(/^https:\/\//, "");
 const LINK_GONE = `This download link was already used or has expired. Ask IT for a new one, or go to ${HELP_TEXT}.`;
+// Review L1: a join whose answer was lost (network error, 5xx) may have been committed by the server, and the next try then sees "used". The agent cannot
+// tell the two apart, so it says so honestly instead of "already used": the technician sees a Joined computer that never polls and can answer "Not this computer".
+const LINK_UNSURE = `The connection broke while this download was connecting, so IT may be waiting for this computer. Tell IT, or ask for a new code and go to ${HELP_TEXT}.`;
 const LINK_RETRY_MS = [5_000, 15_000, 45_000];
 
 type KnownParticipant = { tech: VerifiedTechnician; name: string };
@@ -251,9 +254,11 @@ export class AgentSession {
     if (!t) return false;
     const ui = this.o.ui, delays = this.o.linkRetryDelaysMs ?? LINK_RETRY_MS;
     ui.notify({ kind: "info", text: "Connecting to IT…" });
+    let unsure = false;   // an earlier try ended without a definite answer
     const gone = (): boolean => {
-      if (this.o.config.tenant ?? src.savedTenant()) { ui.notify({ kind: "warning", text: LINK_GONE }); return false; }
-      throw new StartError(LINK_GONE);
+      const text = unsure ? LINK_UNSURE : LINK_GONE;
+      if (this.o.config.tenant ?? src.savedTenant()) { ui.notify({ kind: "warning", text }); return false; }
+      throw new StartError(text);
     };
     for (let attempt = 0; ; attempt++) {
       let res: Awaited<ReturnType<SignalTransport["join"]>> | undefined;
@@ -261,9 +266,10 @@ export class AgentSession {
         const id = await this.makeEndpoint();
         res = await this.transport.join({ link: t.link, ...id });
       } catch { res = undefined; }
+      if (!res || res.status >= 500) unsure = true;
       if (res && res.status === 404) {
         src.consume(t.link);
-        this.o.log.append({ type: "link_join_failed", outcome: "denied", detail: { reason: "not_found" } });
+        this.o.log.append({ type: "link_join_failed", outcome: "denied", detail: { reason: unsure ? "not_found_after_error" : "not_found" } });
         return gone();
       }
       if (res && res.status >= 200 && res.status <= 299 && res.body) {
