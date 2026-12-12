@@ -342,6 +342,8 @@ export const OpResultSchema = so({
     bytes: nonNegInt().optional(),
     errorCode: ErrorCodeSchema.optional(),
     frames: nonNegInt().optional(),
+    /** screen.view and input.control: who ended it (design 8, screen_view_finished). */
+    stoppedBy: z.enum(["technician", "employee", "revoked", "permission", "helper", "secure_desktop", "error", "session_end"]).optional(),
     entries: nonNegInt().optional(),
     backup: text(260).optional(),
   }),
