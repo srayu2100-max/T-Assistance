@@ -148,13 +148,16 @@ describe("AgentSession joins by link", () => {
     const agent = new AgentSession({ config: config(), ui: r.ui, home: r.base, log: new LocalLog(join(r.base, "logs2")), rtc: (() => undefined) as never, transport: r.transport, ticket: r.store, hostname: "h", osUser: "u" });
     const real = () => new Promise<void>((x) => setImmediate(x));
     const settle = async (n: number) => { for (let i = 0; i < n; i++) await real(); };
+    // real async work (webcrypto, files) is not driven by the fake timers: wait for the count in real time (up to 10 s) instead of a fixed number of turns,
+    // and for "still N" give the agent a few real turns to prove it did not move
+    const until = async (count: number) => { const end = Date.now() + 10_000; while (r.transport.joins.length < count && Date.now() < end) await real(); await settle(20); };
     const p = agent.run();
-    await settle(50); expect(r.transport.joins).toHaveLength(1);
+    await until(1); expect(r.transport.joins).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(4_999); await settle(50); expect(r.transport.joins).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1); await settle(50); expect(r.transport.joins).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1); await until(2); expect(r.transport.joins).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(14_999); await settle(50); expect(r.transport.joins).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1); await settle(50); expect(r.transport.joins).toHaveLength(3);
-    await vi.advanceTimersByTimeAsync(45_000); await settle(80);
+    await vi.advanceTimersByTimeAsync(1); await until(3); expect(r.transport.joins).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(45_000); await until(5);
     expect(r.transport.joins.slice(0, 4).every((j) => j.link === L)).toBe(true);
     expect(r.transport.joins).toHaveLength(5);                                   // then the code prompt (a tenant is known)
     expect(r.transport.joins[4]).toMatchObject({ code: "482915736", tenant: TENANT });
