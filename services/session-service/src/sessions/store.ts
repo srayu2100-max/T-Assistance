@@ -1,71 +1,77 @@
-import { randomInt, randomUUID } from "node:crypto";
-import {
-  DEFAULT_REQUESTED_PERMISSIONS,
-  type Permissions,
-  type Session,
-  type Technician,
-} from "@t-assistance/protocol";
+import type { Capability, Invitation, Session } from "@t-assistance/protocol";
 
-export interface SessionStore {
-  create(technician: Technician, requested?: Permissions): Promise<Session>;
-  get(id: string): Promise<Session | undefined>;
-  findByCode(code: string): Promise<Session | undefined>;
-  update(id: string, patch: Partial<Session>): Promise<Session | undefined>;
+export interface OpRecord {
+  participantId: string;
+  op: "sysinfo.get" | "shell.exec" | "file.push" | "file.pull" | "chat";
+  summary: Record<string, string | number | boolean | null>;
+  finished: boolean;
 }
 
-/**
- * In-memory store for local development only.
- * TODO: PostgreSQL for sessions, Redis for presence and socket routing.
- */
+export interface InvitationRecord {
+  inv: Invitation;
+  /** Team invitations: members who dismissed it for themselves. */
+  declinedBy: Set<string>;
+}
+
+/** Server-only state next to the public Session snapshot. */
+export interface SessionRecord {
+  session: Session;
+  codeHash?: string;
+  codeExpiresAt: number;
+  /** JWK thumbprint of the endpoint's device key. */
+  endpointId?: string;
+  /** Per participant: the invitation caps (undefined = none) and per-command approval choice. */
+  inviteCaps: Map<string, Capability[]>;
+  askEachCommand: Map<string, boolean>;
+  invitations: Map<string, InvitationRecord>;
+  ops: Map<string, OpRecord>;
+  lastActivityAt: number;
+  /** Set while the endpoint WebSocket is down. */
+  endpointDownSince?: number;
+  endedAtMs?: number;
+}
+
+/** Storage interface. v1 is in memory; v1.1 swaps in PostgreSQL behind this. */
+export interface SessionStore {
+  add(rec: SessionRecord): void;
+  get(id: string): SessionRecord | undefined;
+  findByCodeHash(hash: string): SessionRecord | undefined;
+  indexCode(hash: string, sessionId: string): void;
+  dropCode(hash: string): void;
+  all(): Iterable<SessionRecord>;
+  delete(id: string): void;
+  readonly size: number;
+}
+
 export class InMemorySessionStore implements SessionStore {
-  private readonly sessions = new Map<string, Session>();
+  private readonly sessions = new Map<string, SessionRecord>();
+  private readonly byCode = new Map<string, string>();
 
-  constructor(private readonly ttlSeconds: number) {}
-
-  async create(
-    technician: Technician,
-    requested: Permissions = DEFAULT_REQUESTED_PERMISSIONS,
-  ): Promise<Session> {
-    const now = Date.now();
-    const session: Session = {
-      id: randomUUID(),
-      code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
-      status: "waiting_for_endpoint",
-      technician,
-      requested,
-      createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + this.ttlSeconds * 1000).toISOString(),
-    };
-    this.sessions.set(session.id, session);
-    return session;
+  add(rec: SessionRecord): void {
+    this.sessions.set(rec.session.id, rec);
   }
-
-  async get(id: string): Promise<Session | undefined> {
-    return this.expire(this.sessions.get(id));
+  get(id: string): SessionRecord | undefined {
+    return this.sessions.get(id);
   }
-
-  async findByCode(code: string): Promise<Session | undefined> {
-    for (const session of this.sessions.values()) {
-      if (session.code === code && session.status === "waiting_for_endpoint") {
-        return this.expire(session);
-      }
-    }
-    return undefined;
+  findByCodeHash(hash: string): SessionRecord | undefined {
+    const id = this.byCode.get(hash);
+    return id ? this.sessions.get(id) : undefined;
   }
-
-  async update(id: string, patch: Partial<Session>): Promise<Session | undefined> {
-    const current = this.sessions.get(id);
-    if (!current) return undefined;
-    const next = { ...current, ...patch, id: current.id };
-    this.sessions.set(id, next);
-    return next;
+  indexCode(hash: string, sessionId: string): void {
+    this.byCode.set(hash, sessionId);
   }
-
-  private expire(session: Session | undefined): Session | undefined {
-    if (!session) return undefined;
-    if (session.status === "waiting_for_endpoint" && Date.parse(session.expiresAt) < Date.now()) {
-      session.status = "expired";
-    }
-    return session;
+  dropCode(hash: string): void {
+    this.byCode.delete(hash);
+  }
+  all(): Iterable<SessionRecord> {
+    return this.sessions.values();
+  }
+  delete(id: string): void {
+    const rec = this.sessions.get(id);
+    if (rec?.codeHash) this.byCode.delete(rec.codeHash);
+    this.sessions.delete(id);
+  }
+  get size(): number {
+    return this.sessions.size;
   }
 }

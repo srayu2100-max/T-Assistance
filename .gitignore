@@ -9,3 +9,6 @@ target/
 .idea/
 .vscode/
 *.tsbuildinfo
+
+# Local data (for example the default audit log at services/session-service/data/audit.jsonl)
+data/

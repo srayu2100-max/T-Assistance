@@ -1,0 +1,6 @@
+{
+  "serverUrl": "https://support.example.internal",
+  "requireSas": true,
+  "maxFileBytes": 104857600,
+  "downloadDir": null
+}

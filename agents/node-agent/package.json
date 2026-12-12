@@ -1,0 +1,28 @@
+{
+  "name": "@t-assistance/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "t-assistance-agent": "src/main.ts"
+  },
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@peculiar/x509": "3.1.0",
+    "@t-assistance/protocol": "0.1.0",
+    "node-datachannel": "~0.33.7",
+    "reflect-metadata": "0.2.2",
+    "tsx": "^4.19.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@t-assistance/rtc-client": "0.1.0",
+    "@t-assistance/session-service": "0.1.0",
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.12"
+  }
+}
