@@ -97,8 +97,10 @@ external service is needed at test time.
 | `vitest` | `^5.1.2` | root devDep | Tests |
 | `supertest`, `@types/supertest` | `^7.3.2`, `^7.2.1` | session-service devDep | REST tests |
 | `jose` | `^6.3.1` | session-service devDep only | Sign ID tokens for the in-process mock IdP in tests |
+| `@peculiar/x509` | `3.1.0` (exact) | agent (dep) | Exception, added after review H1: the agent must fix its DTLS certificate before the offer arrives to commit to its fingerprint. This library builds the self-signed X.509 certificate with WebCrypto, so no ASN.1 is written by hand. Its runtime dependencies (`tsyringe`, `asn1js`, `pvtsutils`, `tslib`) come with it |
+| `reflect-metadata` | `0.2.2` (exact) | agent (dep) | Required by `tsyringe` (a dependency of `@peculiar/x509`); imported once in `dtls.ts` |
 
-No other runtime dependencies. Rate limiting, the token store, sanitising and the audit chain are
+No other runtime dependencies (apart from the two exact-pinned agent entries above). Rate limiting, the token store, sanitising and the audit chain are
 small hand-written modules with tests. Do not add `helmet`, `express-rate-limit`, `systeminformation`
 or `node-pty`.
 

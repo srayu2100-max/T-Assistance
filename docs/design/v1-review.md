@@ -121,3 +121,73 @@ Gaps:
 - Audit: canonical JSON hash chain, appends serialised and fdatasync'd, free text passed through
   `sanitizeForLog`, no command output or chat text stored. The checks found no `innerHTML`,
   `dangerouslySetInnerHTML`, `eval`, or TODO left on a security path.
+
+---
+
+## Re-review of fixes (commits 69ce9ac..732f269, PR #1)
+
+Reviewer: advisor, 2026-12-12. Read-only: I wrote only this section and made no commits. Each claim below was
+checked in the diff (`git diff 3dcd9f8..732f269`). M1 was re-run with my earlier reproduction script. The H1
+residual was measured with a throwaway script kept outside the repo.
+
+### Verdict
+
+**Ready after fixes.** Of the 15 original findings:
+- 13 are fixed;
+- L1 and L9 are knowingly deferred, which I accept for v1;
+- H1 is only **partly** fixed.
+
+The new ordering defeats offline fingerprint grinding. However, a malicious server can still grind **online**,
+because the endpoint answers an unlimited number of `commit_request` / `offer` rounds (N1 below). The fix is
+small. Merge once N1 is done. N2-N5 can wait for v1.1.
+
+### Test results observed
+
+| Check | Result |
+| --- | --- |
+| `npm test` | 30 files, **537 tests, all passed** (52 s) |
+| `npm run typecheck` | exit 0 |
+| `npm run build` | exit 0 |
+| `npm audit --omit=dev` | 0 vulnerabilities |
+
+### Status of the original findings
+
+| # | Status | Evidence / remark |
+| --- | --- | --- |
+| H1 | **Partly fixed** | **What holds.** The commitment is `SHA-256("tassist-sas-commit-v1\n" + fp + "\n" + 128-bit random nonce)`. Several checks make it binding: (1) the agent and the web endpoint create a fresh certificate for each `commit_request` (`dtls.ts`, `onCommitRequest`); (2) the commitment is used once, by the next offer only; (3) an offer without a commitment is ignored; (4) the endpoint checks that the answer's fingerprint equals the committed one; (5) `AgentClient.connect` creates its `RTCPeerConnection`, and with it its own fingerprint, only after the commitment has arrived, and it accepts only one commitment and one answer. A replayed old commitment is useless, because the endpoint keeps only the newest certificate and nonce and consumes them. The typed-code flow is real: the agent and the browser no longer display the code, the employee types it, and the comparison is exact on digits. There is no y/N path left. **What does not hold.** The endpoint has no limit on rounds, so a compromised server can still grind online (N1). The tests catch only a *naive* relay (swapped answer fingerprint, swapped commitment). No test models a MITM that keeps each leg consistent, which is the real threat. The second mismatch removes a guest or ends the session for the owner, on the server (`setSas`) and locally on the agent and web endpoint: confirmed. |
+| M1 | **Fixed (posix)** | `reapTree()` sends SIGKILL to the process group on `exit` and in `finish`. My earlier reproduction now leaves the background `sleep` as a zombie (`Z <defunct>`), meaning it is dead; this sandbox's PID 1 simply never reaps it. The tests assert that a backgrounded child is gone after the shell exits, after revoke and after end, and that another participant's process is untouched. On Windows, `taskkill /T` against a parent that has already exited does not reach orphaned children (N3). The consent text now mentions `setsid`-style escapes. |
+| M2 | **Fixed** | `isDevMode` requires `TASSIST_DEV=1` and `NODE_ENV !== "production"`, so strict is the default. In strict mode the following are refused: `TASSIST_SERVER_URL`, `--config` (`chooseConfigFile`), `requireSas:false`, and `http:`. Dev mode accepts only the hostnames `localhost`, `127.0.0.1`, `::1` and `[::1]`, after WHATWG URL normalisation. `http://0x7f.1` normalises to `127.0.0.1`, which is still loopback. `[::ffff:127.0.0.1]`, `127.0.0.2` and `localhost.` are refused, which fails closed. **Is `TASSIST_DEV=1` a new bypass?** No useful one. It can point the agent only at this machine, so abusing it needs attacker code already running locally (a local server or port-forward), and at that point the attacker has won anyway. A banner warns that dev mode is on. |
+| M3 | **Fixed** | `vetRequestedPath` is purely textual. It refuses `\\` and `//` prefixes, `\\?\`, `\\.\`, drive-relative `C:foo`, NUL, and on Windows any `:` after the drive. The employee is asked about the raw path before any `stat`, `open` or hash, and again with the resolved path and size. Every refusal before the second approval returns the same `unsafe_path` "That file cannot be sent"; the real reason goes only to the local log. Residual risk: a symlink or junction that already exists on disk and points to a UNC path is followed after the employee's first "yes". That is acceptable. |
+| M4 | **Fixed** | The channel counter is released on `close` and `error`. The e2e test runs 8 sequential pushes on one peer. |
+| M5 | **Fixed** | `requireParticipantRoom`: an invite or accept is refused with 409 once lifetime entries would reach 16. `retainEnded` caps ended sessions at 5 000 (oldest evicted first), and the 24 h sweep is kept. Creation is limited to 10 sessions a minute per technician (429). `bounds.test.ts` covers all three. |
+| L1 | Partly | ICE over the cap now counts as invalid and closes the socket with 4400. The per-participant offer rate limit was **not** done; accepted as v1.1 (it does not help against N1, where the server itself is the attacker). |
+| L2 | Fixed | The limiter is keyed by `sessionId:participantId`, and unknown ids share one bucket per session. |
+| L3 | Fixed | The device key is validated before the code lookup. An expired code is ended in the background, so that response is no slower. |
+| L4 | Fixed | A new `sas_reset` message is sent on peer close and on replacement, and it is not audited as a mismatch. A test covers it. |
+| L5 | Fixed | Single-line text shows `\n` as a visible return mark (⏎); commands are shown as a block with every line prefixed `  \|`. |
+| L6 | Fixed | Rejecting an active owner now ends the session. |
+| L7 | Fixed | Dev mode binds to `127.0.0.1`. Dev login refuses requests that carry `X-Forwarded-For`, `Forwarded` or `X-Real-IP`. |
+| L8 | Fixed | New patterns: `curl -u`/`--user`, `mysql -pX`, `net user NAME PASS`, bare `Bearer`, `$env:X=`. All are linear-time on the 8 KiB maximum. |
+| L9 | Not done | Accepted as v1.1. Document the step for recovering from a partial last line. |
+
+### New findings
+
+| # | Sev | Where | Problem | Failure scenario | Required fix |
+| --- | --- | --- | --- | --- | --- |
+| N1 | **High** (blocks merge) | `agents/node-agent/src/session.ts:487-499`, `:504-513`; `apps/web-endpoint/src/endpoint.ts` `onCommitRequest`/`onOffer` | Each `commit_request` gets a fresh commitment and each following offer gets an answer, with **no limit on the number or rate of rounds** per participant. A compromised server keeps its commitment to the console fixed. It then runs round after round against the endpoint (commit_request, offer with fpM1, answer revealing fpA) until `SAS(fpM1, fpA)` equals the console's code. Each round replaces the previous peer, and the employee's typed code for a stale peer is discarded silently, so it is not counted as a mismatch. | I measured about **130 rounds a second** (certificate plus answer, node-datachannel, one core). A 10-minute call is then about 78 000 rounds, a **~7.5 %** chance of an undetected MITM, and an hour gives ~37 %. The intended bound is 10⁻⁶ per attempt. | Limit rounds per participant at the endpoint (agent and web): for example at most 3 commitments per participant per 5 minutes and at most 10 per session, with at least 2 s between them. Past the limit, treat the participant as a suspected MITM: close the peer, warn the employee, and count it as a mismatch, which removes the participant. Also count a typed answer for a superseded peer as a failed round and tell the employee the code changed. Add a test in which a relay that terminates both legs consistently runs N rounds, and the agent refuses round N+1. |
+| N2 | Low | `agents/node-agent/src/requests.ts` `chatIn`; web endpoint chat | Chat is not gated on the SAS and is shown under the technician's verified name. | A MITM knows the endpoint-side code, so it can chat "Your security code is 123 456" over the hijacked channel, and the employee may type it. The only defence is the on-screen warning. | Hold incoming chat, or at least do not display it, while a SAS prompt is open for that participant and until the SAS is confirmed. |
+| N3 | Low | `agents/node-agent/src/ops/shell.ts` `killTree` (win32) | The M1 fix depends on posix process groups. On Windows, `taskkill /PID <exited parent> /T` does not reach children that have already been orphaned. | `start /b long.exe` outlives revoke and end on Windows. | Put each command in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, or a small helper that does. Cover it in the manual Windows pass. |
+| N4 | Low | `apps/web-endpoint`, `packages/rtc-client` `connect` | The console relies on the browser creating a new DTLS certificate for each `RTCPeerConnection`. If a browser reused its certificate, `fpC` would be known in advance, which would weaken the commit ordering on the console leg. | This depends on browser behaviour that cannot be checked in this sandbox. | After the commitment arrives, call `RTCPeerConnection.generateCertificate` and pass `certificates: [fresh]`. |
+| N5 | Info | `agents/node-agent/package.json` | New runtime dependencies `@peculiar/x509` 3.1.0, `tsyringe` and `reflect-metadata` depart from design §1.6 ("no other runtime dependencies"). | Larger supply-chain surface. | Accepted: this is a mature library, it avoids hand-written ASN.1, and `npm audit` shows 0 vulnerabilities. Pin the exact version and record the exception in §1.6. The agent fails closed if libdatachannel does not use the committed certificate: `Peer.accept` checks that the answer's fingerprint equals the committed one, and I confirmed the PEM is honoured. |
+
+### Test quality of the new tests
+
+- Meaningful:
+  - `shell.test.ts` checks that real background pids are gone, and that another participant's process survives;
+  - `bounds.test.ts` checks that the 17th entry gets 409 and that every earlier snapshot still parses;
+  - `sas-commit.test.ts` checks that no data channel opens after a swap, that an offer without a commitment is ignored, and that a commitment is single-use;
+  - the M3 tests check that no fs access happens before approval.
+- Missing:
+  - a MITM that keeps both legs consistent (see N1);
+  - any limit on rounds;
+  - chat while the SAS is unconfirmed (N2).

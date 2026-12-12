@@ -188,6 +188,10 @@ drive. Before a release, with the service in dev mode and Chrome or Edge:
   allowed, a capability that was never granted) are only in the employee's local log. Report them
   centrally as a rate-limited `op_refused` message (capability and code, no content) so that a technician
   probing for access shows up in the audit log.
+- Windows process trees: a command's background jobs are killed with the POSIX process group, but on Windows
+  `taskkill /T` cannot reach children whose parent already exited, so something like `start /b long.exe`
+  can outlive revoke and end. A Job Object (kill on close) needs a native helper, which was not added here
+  to avoid a native build risk; cover it in the manual Windows pass before release.
 - The audit log is read in full for each `GET /audit`; stream it or index it by sequence number.
 - Window/OS limits: the shell, Zone.Identifier, taskkill and elevation checks on Windows and macOS were
   not exercised by the automated tests (see `docs/design/v1-checklist.md`).
