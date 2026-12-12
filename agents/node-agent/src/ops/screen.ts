@@ -92,6 +92,8 @@ export class ScreenService {
   private readonly lastErrorAt = new Map<string, number>();
   private displaysCache: Array<{ id: number; name: string; width: number; height: number; primary: boolean }> = [];
   private ended = false;
+  /** Who last asked for the screen: told `screen.stopped` when the helper gives up before a stream exists. */
+  private lastPid?: string;
 
   constructor(private readonly h: ScreenHost) {}
 
@@ -143,7 +145,10 @@ export class ScreenService {
 
   private async ensureHelper(): Promise<string | null> {
     if (this.helper && this.helper.state === "ready") return null;
-    if (this.helper && (this.helper.state === "starting")) return null;
+    if (this.helper && this.helper.state === "starting") return null;
+    // A helper that gave up is replaced by a fresh one (and its restart budget).
+    if (this.helper) await this.helper.stop().catch(() => undefined);
+    this.helper = undefined;
     const helper = this.h.makeHelper({
       onMessage: (m) => this.onHelper(m),
       onVideo: (f) => this.onVideo(f),
@@ -212,6 +217,7 @@ export class ScreenService {
     if (this.stream || this.starting) return this.err(pid, "busy", id, "The screen is already being shown to a technician");
     if (!this.rateOk(pid)) return this.denied(pid, "view", "rate_limited", id);
     this.starting = true;
+    this.lastPid = pid;
     let opId: string | undefined;
     try {
       const e = await this.ensureHelper();
@@ -304,16 +310,6 @@ export class ScreenService {
     this.h.log.append({ type: "permission_requested", participantId: pid, detail: { kind } });
   }
 
-  private bannerLines(): string[] {
-    const s = this.stream;
-    if (!s) return [`Right now: IT Support is connecting to your screen...`];
-    const name = sanitizeForDisplay(this.h.nameOf(s.pid), 80);
-    return [
-      this.control ? `Right now: ${name} is controlling your screen with your mouse and keyboard.` : `Right now: ${name} is viewing your screen.`,
-      "Click Stop at any time to end it.",
-    ];
-  }
-
   private async showBanner(pid: string, mode: "viewing" | "controlling"): Promise<boolean> {
     const name = sanitizeForDisplay(this.h.nameOf(pid), 80);
     const lines =
@@ -321,7 +317,8 @@ export class ScreenService {
         ? [`Right now: ${name} is controlling your screen with your mouse and keyboard.`, "Click Stop at any time to end it."]
         : [`Right now: ${name} is viewing your screen.`, "Click Stop at any time to end it."];
     const buttons = [{ name: "stop", label: "Stop" }, ...(mode === "controlling" ? [{ name: "stop_control", label: "Stop control" }] : []), { name: "chat", label: "Chat with IT" }];
-    this.bannerShown = false;
+    // A banner that is already up stays confirmed while its text is replaced; a new one is not until the helper says so.
+    if (!this.bannerUp) this.bannerShown = false;
     const wait = this.expect((m) => m.t === "banner.shown", this.h.bannerConfirmTimeoutMs ?? LIMITS.bannerConfirmTimeoutMs);
     if (!this.toHelper({ t: "banner.show", lines, buttons })) return false;
     const r = await wait;
@@ -535,7 +532,7 @@ export class ScreenService {
     this.bannerShown = false;
     this.bannerUp = false;
     this.failWaiters();
-    const pid = this.stream?.pid;
+    const pid = this.lastPid;
     if (this.stream) void this.stopView("helper");
     else if (pid) this.h.sendCtl(pid, { t: "screen.stopped", reason: "helper" });
     this.h.ui.notify({ kind: "warning", text: "The screen helper stopped working, so screen sharing was ended." });

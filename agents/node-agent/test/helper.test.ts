@@ -201,7 +201,7 @@ describe("HelperClient with the fake helper", () => {
   it("handshakes, exchanges messages, receives video, and exits when stdin closes", async () => {
     const { client, messages, videos } = make("normal");
     const hello = await client.start();
-    expect(hello).toEqual({ version: HELPER_PROTOCOL_VERSION, platform: "linux", encoders: ["jpeg"], features: [] });
+    expect(hello).toEqual({ version: HELPER_PROTOCOL_VERSION, platform: "linux", encoders: ["h264", "jpeg"], features: [] });
     expect(client.state).toBe("ready");
     expect(client.send({ t: "displays" })).toBe(true);
     await until(() => messages.length === 1);

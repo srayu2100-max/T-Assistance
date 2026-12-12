@@ -84,7 +84,7 @@ if (process.argv[2] === "job") {
     if (mode === "silent") return;
     if (msg.t === "hello") {
       hellos++;
-      out(json({ t: "hello", version: mode === "badversion" ? 99 : 1, platform: "linux", encoders: ["jpeg"], features: [] }));
+      out(json({ t: "hello", version: mode === "badversion" ? 99 : 1, platform: "linux", encoders: (process.env.FAKE_HELPER_ENCODERS ?? "h264,jpeg").split(","), features: [] }));
       // The bad output comes a moment after the hello, in its own chunk, so the handshake itself succeeds.
       setTimeout(() => {
         if (mode === "badschema") out(json({ t: "banner.button", name: "explode" }));
@@ -146,7 +146,7 @@ if (process.argv[2] === "job") {
       const header = Buffer.alloc(16);
       header[0] = h264 ? 1 : 2;
       header[1] = key ? 1 : 0;
-      header.writeUInt16BE(0, 2);
+      header.writeUInt16BE(Number(process.env.FAKE_HELPER_FRAME_DISPLAY ?? 0), 2);
       header.writeUInt16BE(64, 4);
       header.writeUInt16BE(64, 6);
       header.writeUInt32BE(n, 8);

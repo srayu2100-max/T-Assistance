@@ -366,6 +366,7 @@ export class SessionManager {
     const clean: EndpointInfo = {
       kind: endpoint.kind,
       platform: endpoint.platform,
+      ...(endpoint.protocol ? { protocol: endpoint.protocol } : {}),
       ...(endpoint.hostname ? { hostname: sanitizeForDisplay(endpoint.hostname, LIMITS.shortTextChars) } : {}),
       ...(endpoint.osUser ? { osUser: sanitizeForDisplay(endpoint.osUser, LIMITS.shortTextChars) } : {}),
       ...(endpoint.agentVersion ? { agentVersion: sanitizeForDisplay(endpoint.agentVersion, 64) } : {}),
