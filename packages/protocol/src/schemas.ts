@@ -201,9 +201,33 @@ const regPath = () => z.string().max(LIMITS.regPathChars);
 const regData = () =>
   z.union([
     z.string().max(LIMITS.regDataChars),
-    z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    z.number().int().nonnegative().max(0xffffffff),
     z.array(z.string().max(LIMITS.regDataChars)).max(256),
   ]);
+
+const U64_MAX = 18446744073709551615n;
+/**
+ * The data must fit its registry type. DWORD is a number up to 2^32-1; QWORD is a decimal string up to 2^64-1 (a JSON
+ * number cannot hold it exactly); BINARY and NONE are hex text; MULTI_SZ is a list; the two text types are strings.
+ */
+export function regDataMatchesType(type: string, data: string | number | string[]): boolean {
+  switch (type) {
+    case "REG_SZ":
+    case "REG_EXPAND_SZ":
+      return typeof data === "string";
+    case "REG_MULTI_SZ":
+      return Array.isArray(data);
+    case "REG_DWORD":
+      return typeof data === "number";
+    case "REG_QWORD":
+      return typeof data === "string" && /^\d{1,20}$/.test(data) && BigInt(data) <= U64_MAX;
+    case "REG_BINARY":
+    case "REG_NONE":
+      return typeof data === "string" && /^([0-9a-fA-F]{2})*$/.test(data);
+    default:
+      return false;
+  }
+}
 
 export const OpSummarySchema = z.discriminatedUnion("op", [
   so({ op: z.literal("sysinfo.get") }),
@@ -462,6 +486,9 @@ export const CtlRequestSchema: z.ZodType<CtlRequest> = z.discriminatedUnion("t",
     type: RegTypeSchema.optional(),
     data: regData().optional(),
     elevated: z.boolean().optional(),
+  }).refine((m) => m.type === undefined || m.data === undefined || regDataMatchesType(m.type, m.data), {
+    message: "data does not match type",
+    path: ["data"],
   }),
   so({ t: z.literal("reg.export"), id: id(), transferId: labelId(), hive: RegHiveSchema, path: regPath() }),
   so({
@@ -489,7 +516,7 @@ export const RegValueSchema = so({
   type: RegTypeSchema,
   data: regData(),
   truncated: z.boolean(),
-});
+}).refine((v) => v.truncated || regDataMatchesType(v.type, v.data), { message: "data does not match type", path: ["data"] });
 /** One row of a system information table: at most 32 keys, values at most 1 000 characters. */
 export const SysinfoRowSchema = z
   .record(
@@ -716,8 +743,9 @@ export const CreateSessionBodySchema = so({ requested: z.array(CapabilitySchema)
 export const DeviceKeySchema = so({
   kty: z.literal("EC"),
   crv: z.literal("P-256"),
-  x: z.string().min(1).max(64),
-  y: z.string().min(1).max(64),
+  // A P-256 coordinate is 32 bytes: exactly 43 base64url characters. Nothing else, so the thumbprint string is unambiguous.
+  x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  y: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 export const JoinBodySchema = so({
   code: z.string().min(1).max(32),

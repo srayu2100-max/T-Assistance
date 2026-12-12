@@ -10,6 +10,12 @@ import {
   CtlRequestSchema,
   ErrorCodeSchema,
   LIMITS,
+  DeviceKeySchema,
+  DevicePolicySchema,
+  ScreenAssembler,
+  checkOpShape,
+  decodeScreenChunk,
+  encodeScreenChunk,
   MFA_GATED,
   OP_CAPABILITY,
   OpAuthorizeSchema,
@@ -392,5 +398,79 @@ describe("two-step and SAS lists are separate (review M2)", () => {
   });
   it("the v2 list is exactly what Talio gates today", () => {
     expect([...SAS_GATED_V2]).toEqual(["sysinfo", "shell", "files_push", "files_pull"]);
+  });
+});
+
+describe("review L1 to L4 and info items", () => {
+  const sum = (op: string) => ({ op }) as { op: string };
+  it("checkOpShape accepts matching ops and names every failure", () => {
+    expect(checkOpShape({ op: "screen.view", capability: "view", summary: sum("screen.view") })).toEqual({ ok: true, required: ["view"] });
+    expect(checkOpShape({ op: "input.control", capability: "control", summary: sum("input.control"), elevated: true })).toEqual({
+      ok: true,
+      required: ["control", "view", "elevated"],
+    });
+    expect(checkOpShape({ op: "nope", capability: "view", summary: sum("nope") })).toMatchObject({ ok: false, reason: "unknown_op" });
+    expect(checkOpShape({ op: "toString", capability: "view", summary: sum("toString") })).toMatchObject({ ok: false, reason: "unknown_op" });
+    expect(checkOpShape({ op: "screen.view", capability: "view", summary: sum("fs.list") })).toMatchObject({ ok: false, reason: "summary_mismatch" });
+    expect(checkOpShape({ op: "fs.delete", capability: "files_pull", summary: sum("fs.delete") })).toMatchObject({ ok: false, reason: "capability_mismatch" });
+    expect(checkOpShape({ op: "shell.exec", capability: "elevated", summary: sum("shell.exec") })).toMatchObject({ ok: false, reason: "elevated_is_a_flag" });
+  });
+
+  it("L2: device key coordinates are exactly 43 base64url characters, so the thumbprint cannot be ambiguous", () => {
+    const ok = { kty: "EC", crv: "P-256", x: "A".repeat(43), y: "B".repeat(43) };
+    expect(DeviceKeySchema.safeParse(ok).success).toBe(true);
+    expect(DeviceKeySchema.safeParse({ ...ok, x: 'A","y":"B' }).success).toBe(false);
+    expect(DeviceKeySchema.safeParse({ ...ok, y: "B".repeat(42) }).success).toBe(false);
+    expect(DeviceKeySchema.safeParse({ ...ok, x: "A".repeat(44) }).success).toBe(false);
+  });
+
+  it("L3: DWORD is a number up to 2^32-1; QWORD is a decimal string up to 2^64-1", () => {
+    const w = (type: string, data: unknown) =>
+      CtlRequestSchema.safeParse({ t: "reg.write", id: "1", action: "set_value", hive: "HKCU", path: "S", name: "N", type, data }).success;
+    expect(w("REG_DWORD", 4294967295)).toBe(true);
+    expect(w("REG_DWORD", 4294967296)).toBe(false);
+    expect(w("REG_QWORD", "18446744073709551615")).toBe(true);
+    expect(w("REG_QWORD", "18446744073709551616")).toBe(false);
+    expect(w("REG_QWORD", 5)).toBe(false);
+    expect(w("REG_QWORD", "-1")).toBe(false);
+    expect(w("REG_SZ", 5)).toBe(false);
+    expect(w("REG_MULTI_SZ", ["a", "b"])).toBe(true);
+    expect(w("REG_BINARY", "0aFF")).toBe(true);
+    expect(w("REG_BINARY", "xyz")).toBe(false);
+    const value = (type: string, data: unknown) =>
+      CtlEventSchema.safeParse({ t: "reg.list", id: "1", hive: "HKCU", path: "S", seq: 0, last: true, keys: [], values: [{ name: "n", type, data, truncated: false }], truncated: false }).success;
+    expect(value("REG_QWORD", "9007199254740993")).toBe(true);
+    expect(value("REG_QWORD", 9007199254740993)).toBe(false);
+  });
+
+  it("L4: needKeyframe is reported once per loss, not once per delta frame", () => {
+    const asm = new ScreenAssembler();
+    const delta = (seq: number) =>
+      encodeScreenChunk({ keyframe: false, last: true, codec: "h264", display: 0, width: 64, height: 64, seq, chunkIndex: 0, ts: 0 }, new Uint8Array([1]));
+    const key = (seq: number) =>
+      encodeScreenChunk({ keyframe: true, last: true, codec: "h264", display: 0, width: 64, height: 64, seq, chunkIndex: 0, ts: 0 }, new Uint8Array([1]));
+    const flags = [1, 2, 3, 4].map((s) => asm.push(delta(s)).needKeyframe);
+    expect(flags).toEqual([true, false, false, false]);
+    expect(asm.push(key(5)).frame).toBeDefined();
+    expect(asm.push(delta(6)).frame).toBeDefined();
+    asm.reset();
+    expect(asm.push(delta(7)).needKeyframe).toBe(true);
+  });
+
+  it("info: the screen header display is 0..63, like the ctl schemas", () => {
+    const h = { keyframe: true, last: true, codec: "jpeg" as const, width: 8, height: 8, seq: 1, chunkIndex: 0, ts: 0 };
+    expect(() => encodeScreenChunk({ ...h, display: 64 }, new Uint8Array(1))).toThrow(RangeError);
+    const bytes = encodeScreenChunk({ ...h, display: 63 }, new Uint8Array(1));
+    expect(decodeScreenChunk(bytes).ok).toBe(true);
+    bytes[5] = 64;
+    expect(decodeScreenChunk(bytes).ok).toBe(false);
+  });
+
+  it("info: policy hours need from before to", () => {
+    const base = { whenPresent: "ask", whenNobody: "nobody", caps: ["view"], maxMinutes: 30, requireReason: false };
+    const hours = (from: string, to: string) => DevicePolicySchema.safeParse({ ...base, hours: [{ day: 1, from, to }] }).success;
+    expect(hours("08:00", "17:00")).toBe(true);
+    expect(hours("17:00", "08:00")).toBe(false);
+    expect(hours("08:00", "08:00")).toBe(false);
   });
 });

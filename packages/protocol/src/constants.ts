@@ -147,3 +147,27 @@ export function requiredCapabilities(op: OpName, elevated?: boolean): Capability
   return caps;
 }
 
+
+export type OpShapeResult =
+  | { ok: true; required: Capability[] }
+  | { ok: false; reason: "unknown_op" | "summary_mismatch" | "capability_mismatch" | "elevated_is_a_flag" };
+
+/**
+ * The checks every server runs on an `op_authorize` before looking anything up (review L1): the op is known, the
+ * summary describes the same op, and the capability is exactly `OP_CAPABILITY[op]`. A server that has no row for the
+ * op yet MUST still answer `not_implemented` and write an audit record; it must never index its own table with an
+ * unchecked op name.
+ */
+export function checkOpShape(msg: {
+  op: string;
+  capability: string;
+  summary: { op: string };
+  elevated?: boolean;
+}): OpShapeResult {
+  if (!Object.hasOwn(OP_CAPABILITY, msg.op)) return { ok: false, reason: "unknown_op" };
+  const op = msg.op as OpName;
+  if (msg.summary.op !== op) return { ok: false, reason: "summary_mismatch" };
+  if (msg.capability === "elevated") return { ok: false, reason: "elevated_is_a_flag" };
+  if (msg.capability !== OP_CAPABILITY[op]) return { ok: false, reason: "capability_mismatch" };
+  return { ok: true, required: requiredCapabilities(op, msg.elevated) };
+}

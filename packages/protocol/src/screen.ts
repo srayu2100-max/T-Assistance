@@ -174,7 +174,7 @@ export function encodeScreenChunk(header: ScreenChunkHeader, payload: Uint8Array
   if (!Number.isInteger(header.chunkIndex) || header.chunkIndex < 0 || header.chunkIndex >= SCREEN_MAX_CHUNKS) {
     throw new RangeError("bad chunk index");
   }
-  if (!Number.isInteger(header.display) || header.display < 0 || header.display > 255) throw new RangeError("bad display");
+  if (!Number.isInteger(header.display) || header.display < 0 || header.display > 63) throw new RangeError("bad display");
   if (!Number.isInteger(header.seq) || header.seq < 0 || header.seq >= U32) throw new RangeError("bad sequence");
   if (!Number.isInteger(header.ts) || header.ts < 0 || header.ts >= U32) throw new RangeError("bad timestamp");
   const out = new Uint8Array(SCREEN_HEADER_BYTES + payload.length);
@@ -201,6 +201,7 @@ export function decodeScreenChunk(bytes: Uint8Array): ScreenDecodeResult {
   if (v.getUint8(2) !== SCREEN_VERSION) return { ok: false, error: "bad version" };
   const flags = v.getUint8(3);
   if ((flags & ~(SCREEN_FLAG_KEYFRAME | SCREEN_FLAG_LAST)) !== 0) return { ok: false, error: "bad flags" };
+  if (v.getUint8(5) > 63) return { ok: false, error: "bad display" };
   const codecN = v.getUint8(4);
   if (codecN !== SCREEN_CODEC_H264 && codecN !== SCREEN_CODEC_JPEG) return { ok: false, error: "bad codec" };
   const width = v.getUint16(6);
@@ -285,7 +286,25 @@ export class ScreenAssembler {
   /** True until a keyframe (H.264) or any frame (JPEG) completes. */
   private waitingForKeyframe = true;
 
+  /** True once `needKeyframe` was reported and until the keyframe arrives: the request is made once, not per frame. */
+  private keyframeRequested = false;
+
+  /**
+   * Feeds one chunk. `needKeyframe` is true only on the transition into "waiting for a keyframe", so a console that
+   * forwards every `true` sends one `screen.keyframe` per loss and not one per delta frame (30 a second). A console
+   * that wants a retry should re-request on its own timer (at most once per 500 ms).
+   */
   push(bytes: Uint8Array): ScreenPushResult {
+    const r = this.pushInner(bytes);
+    if (r.needKeyframe) {
+      if (this.keyframeRequested) return { ...r, needKeyframe: false };
+      this.keyframeRequested = true;
+    }
+    if (r.frame && !this.waitingForKeyframe) this.keyframeRequested = false;
+    return r;
+  }
+
+  private pushInner(bytes: Uint8Array): ScreenPushResult {
     const d = decodeScreenChunk(bytes);
     if (!d.ok) return { needKeyframe: false, dropped: "malformed" };
     const { header, payload } = d.chunk;
@@ -378,5 +397,6 @@ export class ScreenAssembler {
     this.cur = null;
     this.lastSeq = null;
     this.waitingForKeyframe = true;
+    this.keyframeRequested = false;
   }
 }

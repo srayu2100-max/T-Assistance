@@ -114,7 +114,7 @@ describe("screen chunk header", () => {
   });
 
   it("round-trips, including jpeg, flags and a payload that is a view into a bigger buffer", () => {
-    const h = hdr({ codec: "jpeg", keyframe: false, last: true, seq: 0xffffffff, ts: 0xffffffff, display: 255 });
+    const h = hdr({ codec: "jpeg", keyframe: false, last: true, seq: 0xffffffff, ts: 0xffffffff, display: 63 });
     const wire = encodeScreenChunk(h, new Uint8Array([1, 2, 3]));
     const padded = new Uint8Array(wire.length + 10);
     padded.set(wire, 5);

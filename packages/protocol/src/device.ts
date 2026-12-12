@@ -25,7 +25,11 @@ export const DevicePolicySchema = so({
   whenNobody: z.enum(["senior", "nobody"]),
   caps: CapabilityListSchema,
   /** An allowed weekly window; day 0 = Sunday. null = always. */
-  hours: z.array(so({ day: z.number().int().min(0).max(6), from: hhmm, to: hhmm })).max(14).nullable(),
+  // Overnight windows are two entries (day D from..23:59 and day D+1 00:00..to); from must be before to.
+  hours: z
+    .array(so({ day: z.number().int().min(0).max(6), from: hhmm, to: hhmm }).refine((h) => h.from < h.to, { message: "from must be before to", path: ["to"] }))
+    .max(14)
+    .nullable(),
   maxMinutes: z.number().int().min(5).max(720),
   requireReason: z.boolean(),
 });

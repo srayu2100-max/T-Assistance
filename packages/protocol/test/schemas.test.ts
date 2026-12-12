@@ -219,7 +219,7 @@ describe("other schemas", () => {
   it("REST bodies", () => {
     expect(CreateSessionBodySchema.safeParse({ requested: ["view"] }).success).toBe(true);
     expect(CreateSessionBodySchema.safeParse({ requested: [] }).success).toBe(false);
-    const jk = { kty: "EC", crv: "P-256", x: "a", y: "b" };
+    const jk = { kty: "EC", crv: "P-256", x: "a".repeat(43), y: "b".repeat(43) };
     const join = { code: "123456789", endpoint: { kind: "agent", platform: "linux" }, deviceKey: jk };
     expect(JoinBodySchema.safeParse(join).success).toBe(true);
     expect(JoinBodySchema.safeParse({ ...join, deviceKey: { ...jk, d: "private" } }).success).toBe(false);
