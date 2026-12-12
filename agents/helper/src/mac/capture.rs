@@ -1,0 +1,48 @@
+//! Screen capture with `CGDisplayCreateImage`. It is deprecated in macOS 15 in favour of ScreenCaptureKit, which this
+//! step does not use (see docs/design/v2-m1a-hw-checklist.md); it works through macOS 15 with the Screen Recording
+//! permission, and the permission check below makes a missing grant a clear, recoverable state.
+
+use super::cg;
+use crate::platform::*;
+
+#[derive(Default)]
+pub struct CgCapture;
+
+fn infos(list: &[cg::Disp]) -> Vec<DisplayInfo> {
+    list.iter()
+        .enumerate()
+        .map(|(i, d)| DisplayInfo {
+            id: i as u16,
+            name: if d.primary { "Main display".to_string() } else { format!("Display {}", i + 1) },
+            // The position is in points, as mouse events need; the size is the pixels of the captured image.
+            x: d.x,
+            y: d.y,
+            width: d.w_px,
+            height: d.h_px,
+            primary: d.primary,
+        })
+        .collect()
+}
+
+impl Capture for CgCapture {
+    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+        let list = cg::displays();
+        if list.is_empty() {
+            return Err(CaptureError::NoDisplay);
+        }
+        Ok(infos(&list))
+    }
+
+    fn grab(&mut self, display: &DisplayInfo) -> Result<RawFrame, CaptureError> {
+        if !cg::screen_recording_granted() {
+            return Err(CaptureError::Permission);
+        }
+        let list = cg::displays();
+        let d = list.get(display.id as usize).ok_or(CaptureError::NoDisplay)?;
+        match cg::grab(d.cg) {
+            Ok((width, height, bgra)) => Ok(RawFrame { width, height, bgra }),
+            Err(cg::GrabError::Format(m)) => Err(CaptureError::Failed(m)),
+            Err(cg::GrabError::Failed) => Err(CaptureError::Failed("the screen could not be captured".into())),
+        }
+    }
+}

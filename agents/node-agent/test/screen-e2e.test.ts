@@ -71,10 +71,10 @@ async function screenRig(env: Record<string, string> = {}, o: { grant?: Capabili
 
 function collect(r: Rig) {
   const asm = new ScreenAssembler();
-  const frames: Array<{ codec: number; keyframe: boolean; data: Uint8Array }> = [];
+  const frames: Array<{ codec: string; keyframe: boolean; data: Uint8Array }> = [];
   r.client.onScreenChunk((c) => {
     const x = asm.push(c);
-    if (x.frame) frames.push({ codec: x.frame.codec as number, keyframe: x.frame.keyframe, data: x.frame.data });
+    if (x.frame) frames.push({ codec: String(x.frame.codec), keyframe: x.frame.keyframe, data: x.frame.data });
   });
   return frames;
 }

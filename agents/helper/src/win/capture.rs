@@ -24,7 +24,6 @@ pub struct GdiCapture;
 struct Monitor {
     rect: RECT,
     primary: bool,
-    name: String,
 }
 
 unsafe extern "system" fn enum_proc(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lparam: LPARAM) -> BOOL {
@@ -32,11 +31,9 @@ unsafe extern "system" fn enum_proc(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, l
     let mut info: MONITORINFOEXW = zeroed();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     if GetMonitorInfoW(hmon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
-        let end = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
         list.push(Monitor {
             rect: info.monitorInfo.rcMonitor,
             primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-            name: String::from_utf16_lossy(&info.szDevice[..end]),
         });
     }
     1

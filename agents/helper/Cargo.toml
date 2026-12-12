@@ -31,3 +31,10 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_StationsAndDesktops",
 ]  }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# AppKit for the banner only. Capture, input and the permission checks call CoreGraphics and ApplicationServices
+# directly (src/mac/cg.rs), which keeps the unsafe surface small and visible.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
