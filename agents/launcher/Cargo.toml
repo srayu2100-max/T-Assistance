@@ -1,0 +1,33 @@
+[package]
+name = "ta-launch"
+version = "0.1.0"
+edition = "2021"
+description = "T-Assistance support launcher: one .exe holding the agent zip; unpacks it to the user's own folder and runs the agent (design v2-ways-to-help D-W4)"
+publish = false
+
+[[bin]]
+name = "ta-launch"
+path = "src/main.rs"
+
+[lib]
+name = "ta_launch"
+path = "src/lib.rs"
+
+[dependencies]
+sha2 = "0.10"
+# Inflate only (the payload is a normal deflate zip). Pure Rust, no unsafe of our own.
+miniz_oxide = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+# Standalone for now so it builds without the M1-A workspace (feature/v2-m1a keeps agents/Cargo.toml). When both branches meet: delete
+# this table and the profile below, and add "launcher" to the members of agents/Cargo.toml (its release profile is the same).
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
