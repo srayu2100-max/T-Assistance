@@ -31,6 +31,22 @@ async function ask(ws: WsClient, msg: Msg): Promise<Msg> {
 const auditOf = (type: string) => w.h.audit.records.filter((r) => r.event.type === type);
 
 describe("offer, answer and ICE relay", () => {
+  it("relays at most a burst of offers and commit requests per participant and answers the rest with rate_limited (audit L1)", async () => {
+    w = await startWorld();
+    const { epWs, techWs } = await connectedSession(w, "bob", ["chat"], ["chat"]);
+    for (let i = 0; i < 10; i++) techWs.send({ type: "offer", to: "endpoint", sdp: SDP });
+    for (let i = 0; i < 10; i++) techWs.send({ type: "commit_request", to: "endpoint" });
+    await techWs.waitFor((m) => m.type === "error" && m.code === "rate_limited");
+    await new Promise((r) => setTimeout(r, 300));
+    const offers = epWs.messages.filter((m) => m.type === "offer").length;
+    const commits = epWs.messages.filter((m) => m.type === "commit_request").length;
+    expect(offers).toBe(2);
+    expect(commits).toBe(2);
+    // still connected, and not counted towards the invalid-message limit (10 would close the socket)
+    expect(techWs.ws.readyState).toBe(1);
+  });
+
+
   it("does not relay an offer from a participant the employee has not approved", async () => {
     w = await startWorld();
     const bob = await TestTech.login(w, "bob");

@@ -62,6 +62,9 @@ export const LIMITS = {
   joinFailureWindowSeconds: 15 * 60,
   joinFailuresGlobalPerMinute: 200,
   joinGlobalLockoutSeconds: 60,
+  /** Per participant and per kind (commit_request, offer): 1 every signalRoundIntervalMs, burst signalRoundBurst. */
+  signalRoundIntervalMs: 2000,
+  signalRoundBurst: 2,
   wsMessagesPerSecond: 50,
   wsBurst: 100,
   wsInvalidMessagesBeforeClose: 10,

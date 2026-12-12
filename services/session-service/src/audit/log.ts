@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { open, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
@@ -127,23 +128,44 @@ export function verifyRecords(records: Array<AuditRecord | undefined>): VerifyRe
   return { ok: true, records: records.length };
 }
 
-/** Parses a JSONL audit file; unparseable lines become `undefined` so verify reports their seq. */
-export function parseAuditFile(text: string): Array<AuditRecord | undefined> {
-  const lines = text.split("\n");
-  if (lines[lines.length - 1] === "") lines.pop();
-  return lines.map((line) => {
-    try {
-      const v = JSON.parse(line) as AuditRecord;
-      return v && typeof v === "object" ? v : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+function parseLine(line: string): AuditRecord | undefined {
+  try {
+    const v = JSON.parse(line) as AuditRecord;
+    return v && typeof v === "object" ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-export function verifyFile(path: string): VerifyResult {
+/** Streams the lines of a JSONL file from a byte offset, without holding the file in memory. */
+async function* readLines(path: string, start = 0): AsyncGenerator<string> {
+  const stream = createReadStream(path, { start, encoding: "utf8" });
+  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) yield line;
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+}
+
+/** Verifies a JSONL audit file as a stream: seq continuity, the prevHash chain and every hash. */
+export async function verifyFile(path: string): Promise<VerifyResult> {
   if (!existsSync(path)) return { ok: true, records: 0 };
-  return verifyRecords(parseAuditFile(readFileSync(path, "utf8")));
+  let prev = GENESIS_HASH;
+  let count = 0;
+  let bad: number | undefined;
+  for await (const line of readLines(path)) {
+    count++;
+    if (bad !== undefined) continue; // keep counting so the report says how many records there are
+    const rec = parseLine(line);
+    if (!rec || rec.seq !== count || rec.prevHash !== prev || typeof rec.hash !== "string" || rec.hash !== hashEvent(prev, rec.event)) {
+      bad = count;
+      continue;
+    }
+    prev = rec.hash;
+  }
+  return bad === undefined ? { ok: true, records: count } : { ok: false, records: count, firstBadSeq: bad };
 }
 
 /** In-memory log for tests: same chain, plus hooks to observe ordering and inject failures. */
@@ -203,6 +225,9 @@ export class FileAuditLog implements AuditLog {
   private queue: Promise<unknown> = Promise.resolve();
   private handle: FileHandle | undefined;
   private needsResync = false;
+  /** offsets[i] = byte offset at which record i+1 starts (records are numbered from 1, one per line). */
+  private offsets: number[] = [];
+  private size = 0;
 
   constructor(
     private readonly path: string,
@@ -212,19 +237,51 @@ export class FileAuditLog implements AuditLog {
     this.loadTail();
   }
 
-  /** Continue the chain from the last record on disk; refuse to start on a corrupt tail. */
+  /**
+   * Continue the chain from the last record on disk; refuse to start on a corrupt tail. The file is scanned in
+   * 1 MiB chunks (never held whole in memory) to build the seq -> byte offset index that makes paging cheap.
+   */
   private loadTail(): void {
     this.seq = 0;
     this.lastHash = GENESIS_HASH;
+    this.offsets = [];
+    this.size = 0;
     if (!existsSync(this.path)) return;
-    const recs = parseAuditFile(readFileSync(this.path, "utf8"));
-    const last = recs[recs.length - 1];
-    if (recs.length === 0) return;
-    if (!last || typeof last.seq !== "number" || typeof last.hash !== "string") {
-      throw new Error(`audit log ${this.path} has an unreadable last record; refusing to append`);
+    const size = statSync(this.path).size;
+    this.size = size;
+    if (size === 0) return;
+    const fd = openSync(this.path, "r");
+    try {
+      const buf = Buffer.allocUnsafe(1 << 20);
+      let pos = 0;
+      let lineStart = 0;
+      while (pos < size) {
+        const n = readSync(fd, buf, 0, buf.length, pos);
+        if (n === 0) break;
+        let i = 0;
+        for (;;) {
+          const nl = buf.indexOf(10, i);
+          if (nl === -1 || nl >= n) break;
+          this.offsets.push(lineStart);
+          lineStart = pos + nl + 1;
+          i = nl + 1;
+        }
+        pos += n;
+      }
+      if (lineStart < size) this.offsets.push(lineStart); // a last line without its newline
+      const last = this.offsets[this.offsets.length - 1];
+      if (last === undefined) return;
+      const tail = Buffer.allocUnsafe(size - last);
+      readSync(fd, tail, 0, tail.length, last);
+      const rec = parseLine(tail.toString("utf8").replace(/\n$/, ""));
+      if (!rec || typeof rec.seq !== "number" || typeof rec.hash !== "string") {
+        throw new Error(`audit log ${this.path} has an unreadable last record; refusing to append`);
+      }
+      this.seq = rec.seq;
+      this.lastHash = rec.hash;
+    } finally {
+      closeSync(fd);
     }
-    this.seq = last.seq;
-    this.lastHash = last.hash;
   }
 
   append(event: AuditEvent): Promise<AuditRecord> {
@@ -251,6 +308,8 @@ export class FileAuditLog implements AuditLog {
       const line = JSON.stringify(rec) + "\n";
       await this.handle.write(line);
       await this.handle.datasync();
+      this.offsets.push(this.size);
+      this.size += Buffer.byteLength(line);
       this.seq = rec.seq;
       this.lastHash = rec.hash;
       if (this.options.echoToStdout) process.stdout.write(line);
@@ -271,14 +330,30 @@ export class FileAuditLog implements AuditLog {
     }
   }
 
-  private async readAll(): Promise<AuditRecord[]> {
-    await this.queue;
-    if (!existsSync(this.path)) return [];
-    return parseAuditFile(readFileSync(this.path, "utf8")).filter((r): r is AuditRecord => r !== undefined);
-  }
-
+  /**
+   * Streams from the byte offset of `afterSeq` and stops as soon as one more than `limit` records match
+   * (the extra one only tells whether another page exists). Memory and time depend on the page, not the file.
+   */
   async query(q: AuditQuery): Promise<AuditPage> {
-    return pageOf(await this.readAll(), q);
+    await this.queue;
+    const limit = Math.min(Math.max(q.limit ?? 100, 1), LIMITS.maxAuditPageSize);
+    const startIndex = Math.max(q.afterSeq ?? 0, 0);
+    const start = this.offsets[startIndex];
+    if (start === undefined || !existsSync(this.path)) return { records: [] };
+    const found: AuditRecord[] = [];
+    let seen = 0;
+    for await (const line of readLines(this.path, start)) {
+      const rec = parseLine(line);
+      if (rec && matchesQuery(rec, q)) {
+        found.push(rec);
+        if (found.length > limit) break;
+      }
+      // Give the event loop a turn now and then so a long scan cannot stall other requests.
+      if (++seen % 2000 === 0) await new Promise<void>((r) => setImmediate(r));
+    }
+    const page = found.slice(0, limit);
+    const last = page[page.length - 1];
+    return found.length > limit && last ? { records: page, nextAfterSeq: last.seq } : { records: page };
   }
 
   async verify(): Promise<VerifyResult> {

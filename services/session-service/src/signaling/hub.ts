@@ -72,6 +72,8 @@ export class SignalingHub {
   private readonly techConns = new Map<string, Map<string, Conn>>();
   private readonly graceTimers = new Map<string, NodeJS.Timeout>();
   private readonly bucket = new TokenBucketLimiter(LIMITS.wsMessagesPerSecond, LIMITS.wsBurst);
+  /** commit_request and offer start a security-check round at the employee's side; they are rationed per participant. */
+  private readonly roundBucket = new TokenBucketLimiter(1000 / LIMITS.signalRoundIntervalMs, LIMITS.signalRoundBurst);
   private heartbeat: NodeJS.Timeout | undefined;
   private unsubscribe: (() => void) | undefined;
   private readonly onUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
@@ -408,6 +410,10 @@ export class SignalingHub {
         }
         const ep = this.endpointConn.get(sid);
         if (!ep) return this.sendError(conn, "conflict", "The employee's device is not connected");
+        if ((msg.type === "commit_request" || msg.type === "offer") && !this.roundBucket.take(`${sid}:${p.id}:${msg.type}`)) {
+          // Answered, not counted as invalid: a slow, honest client must not be disconnected for it.
+          return this.sendError(conn, "rate_limited", "Too many connection attempts; wait a moment");
+        }
         if (msg.type === "commit_request") {
           this.send(ep, { type: "commit_request", from: p.id });
           return;

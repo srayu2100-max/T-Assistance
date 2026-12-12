@@ -13,7 +13,7 @@ if (!existsSync(path)) {
   console.error(`No audit log at ${path}`);
   process.exit(2);
 }
-const result = verifyFile(path);
+const result = await verifyFile(path);
 if (result.ok) {
   console.log(`OK: ${result.records} record(s) verified in ${path}`);
   process.exit(0);
