@@ -118,7 +118,7 @@ describe("config: transport and tenant", () => {
   it("defaults to ws, accepts talio with a tenant key, and refuses the rest", () => {
     expect(load({ serverUrl: "https://a.example.com" }).transport).toBe("ws");
     expect(load({ serverUrl: "https://a.example.com", transport: "talio", tenant: TENANT })).toMatchObject({ transport: "talio", tenant: TENANT });
-    expect(() => load({ serverUrl: "https://a.example.com", transport: "talio" })).toThrow(ConfigError);
+    expect(load({ serverUrl: "https://a.example.com", transport: "talio" }).tenant).toBeUndefined();   // W1b: the support build has no tenant (it joins by link, then remembers the company)
     expect(() => load({ serverUrl: "https://a.example.com", transport: "talio", tenant: "short" })).toThrow(ConfigError);
     expect(() => load({ serverUrl: "https://a.example.com", transport: "carrier-pigeon" })).toThrow(ConfigError);
     expect(() => load({ serverUrl: "https://a.example.com", tenant: TENANT })).toThrow(ConfigError);

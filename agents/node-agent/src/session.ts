@@ -2,6 +2,7 @@ import { webcrypto } from "node:crypto";
 import { hostname as osHostname, userInfo } from "node:os";
 import {
   HELLO_PROOF_DOMAIN,
+  HELP_URL,
   LIMITS,
   SasRoundLimiter,
   type SasRoundLimits,
@@ -28,6 +29,7 @@ import type { AgentConfig } from "./config.js";
 import { SignalClosed, TalioTransport, WsTransport, type SignalLink, type SignalTransport } from "./transport.js";
 import { createDtlsIdentity, type DtlsIdentity, type DtlsIdentityFactory } from "./dtls.js";
 import type { LocalLog } from "./locallog.js";
+import type { JoinTicketSource } from "./ticket.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
 import { ShellRunner } from "./ops/shell.js";
 import { Peer } from "./peer.js";
@@ -68,6 +70,10 @@ export interface AgentSessionOptions {
   dtlsIdentity?: DtlsIdentityFactory;
   /** Directories whose files are never offered to a pull (config, logs). */
   extraForbiddenDirs?: string[];
+  /** The one-time join ticket the download carried (talio transport only). Without it, or when used, the code prompt is shown as before. */
+  ticket?: JoinTicketSource;
+  /** Waits before the retries of a link join after a network error or 429 (default 5 s, 15 s, 45 s). Tests use less. */
+  linkRetryDelaysMs?: number[];
 }
 
 class StartError extends Error {
@@ -81,6 +87,9 @@ class StartError extends Error {
 }
 /** How many times the employee may type the join code before the agent gives up. */
 const CODE_ATTEMPTS = 3;
+const HELP_TEXT = HELP_URL.replace(/^https:\/\//, "");
+const LINK_GONE = `This download link was already used or has expired. Ask IT for a new one, or go to ${HELP_TEXT}.`;
+const LINK_RETRY_MS = [5_000, 15_000, 45_000];
 
 type KnownParticipant = { tech: VerifiedTechnician; name: string };
 
@@ -184,14 +193,21 @@ export class AgentSession {
     ui.onCommand((c) => this.onUserCommand(c));
     ui.showStart();
     try {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await this.join(code ?? (await ui.askCode()));
-          break;
-        } catch (err) {
-          // A mistyped or wrong code is asked again (a code passed in by the caller is not).
-          if (!(err instanceof StartError && err.retryable) || code !== undefined || attempt >= CODE_ATTEMPTS) throw err;
-          ui.notify({ kind: "warning", text: `${err.message} (attempt ${attempt} of ${CODE_ATTEMPTS})` });
+      // 1. The download's own ticket: join by the one-time link, no typing (D-W6). A code passed in by the caller always wins.
+      const joinedByLink = code === undefined && this.o.config.transport === "talio" && this.o.ticket ? await this.joinWithTicket(this.o.ticket) : false;
+      // 2. Otherwise the code prompt as before, with the company key from the config or from an earlier link join.
+      if (!joinedByLink) {
+        const tenant = this.o.config.tenant ?? this.o.ticket?.savedTenant();
+        if (this.o.config.transport === "talio" && !tenant) throw new StartError(`This app does not know your company yet. Go to ${HELP_TEXT}, type the code IT gave you and download the support app.`);
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await this.join(code ?? (await ui.askCode()), tenant);
+            break;
+          } catch (err) {
+            // A mistyped or wrong code is asked again (a code passed in by the caller is not).
+            if (!(err instanceof StartError && err.retryable) || code !== undefined || attempt >= CODE_ATTEMPTS) throw err;
+            ui.notify({ kind: "warning", text: `${err.message} (attempt ${attempt} of ${CODE_ATTEMPTS})` });
+          }
         }
       }
       await this.refreshIce(true);
@@ -205,9 +221,7 @@ export class AgentSession {
   }
 
   // ==================================================================== join
-  private async join(rawCode: string): Promise<void> {
-    const code = rawCode.replace(/[\s-]/g, "");
-    if (!/^\d{9}$/.test(code)) throw new StartError("That does not look like a join code: it has 9 digits.", true);
+  private async makeEndpoint(): Promise<{ endpoint: EndpointInfo; deviceKey: { kty: string; crv: string; x: string; y: string } }> {
     const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
     this.privateKey = pair.privateKey;
     const j = (await webcrypto.subtle.exportKey("jwk", pair.publicKey)) as { kty: string; crv: string; x: string; y: string };
@@ -218,20 +232,75 @@ export class AgentSession {
       osUser: sanitizeForLog(this.o.osUser ?? safeUser(), LIMITS.shortTextChars),
       agentVersion: AGENT_VERSION,
     };
+    return { endpoint, deviceKey: { kty: j.kty, crv: j.crv, x: j.x, y: j.y } };
+  }
+  private accept(body: NonNullable<Awaited<ReturnType<SignalTransport["join"]>>["body"]>): void {
+    if (typeof body.sessionId !== "string" || typeof body.endpointToken !== "string") throw new StartError("The support server sent an unexpected answer.");
+    this.sessionId = body.sessionId;
+    this.endpointToken = body.endpointToken;
+    this.transport.setSession(this.sessionId, this.endpointToken);
+  }
+
+  /**
+   * Joins with the one-time link of the download. Returns true when joined. Otherwise the reason has been shown and the code prompt
+   * follows (false), or, when no company key is known to type a code for, the run ends (StartError). The link's hash is recorded
+   * (and the pending file deleted) after a success or a definite 404, never after a network error or 429.
+   */
+  private async joinWithTicket(src: JoinTicketSource): Promise<boolean> {
+    const t = src.current();
+    if (!t) return false;
+    const ui = this.o.ui, delays = this.o.linkRetryDelaysMs ?? LINK_RETRY_MS;
+    ui.notify({ kind: "info", text: "Connecting to IT…" });
+    const gone = (): boolean => {
+      if (this.o.config.tenant ?? src.savedTenant()) { ui.notify({ kind: "warning", text: LINK_GONE }); return false; }
+      throw new StartError(LINK_GONE);
+    };
+    for (let attempt = 0; ; attempt++) {
+      let res: Awaited<ReturnType<SignalTransport["join"]>> | undefined;
+      try {
+        const id = await this.makeEndpoint();
+        res = await this.transport.join({ link: t.link, ...id });
+      } catch { res = undefined; }
+      if (res && res.status === 404) {
+        src.consume(t.link);
+        this.o.log.append({ type: "link_join_failed", outcome: "denied", detail: { reason: "not_found" } });
+        return gone();
+      }
+      if (res && res.status >= 200 && res.status <= 299 && res.body) {
+        this.accept(res.body);
+        src.consume(t.link);
+        const b = res.body;
+        if (typeof b.tenant === "string" && /^[A-Za-z2-7]{16}$/.test(b.tenant)) src.saveTenant(b.tenant);
+        const company = typeof b.company === "string" ? sanitizeForDisplay(b.company, LIMITS.shortTextChars) : "";
+        const tech = b.technician && typeof (b.technician as { displayName?: unknown }).displayName === "string" ? sanitizeForDisplay((b.technician as { displayName: string }).displayName, LIMITS.displayNameChars) : "the technician";
+        this.o.log.append({ type: "session_joined", sessionId: this.sessionId, outcome: "success", detail: { server: this.o.config.serverUrl, via: "link" } });
+        ui.notify({ kind: "info", text: `Connected to IT${company ? ` (${company})` : ""}. Waiting for ${tech} to start.` });
+        return true;
+      }
+      // network error, 429 or another status: retry later, and do not record the link as used
+      if (attempt >= delays.length) {
+        this.o.log.append({ type: "link_join_failed", outcome: "failure", detail: { reason: res ? `status_${res.status}` : "network" } });
+        return gone();
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+    }
+  }
+
+  private async join(rawCode: string, tenant?: string): Promise<void> {
+    const code = rawCode.replace(/[\s-]/g, "");
+    if (!/^\d{9}$/.test(code)) throw new StartError("That does not look like a join code: it has 9 digits.", true);
+    const id = await this.makeEndpoint();
     let res: Awaited<ReturnType<SignalTransport["join"]>>;
     try {
-      res = await this.transport.join({ code, endpoint, deviceKey: { kty: j.kty, crv: j.crv, x: j.x, y: j.y } });
+      res = await this.transport.join({ code, ...(tenant ? { tenant } : {}), ...id });
     } catch {
       throw new StartError("Could not reach the support server.");
     }
     if (res.status === 404) throw new StartError("That code is not valid, has expired, or was already used. Ask IT for a new one.", true);
     if (res.status === 429) throw new StartError("Too many attempts. Wait a few minutes and try again.");
     if (res.status < 200 || res.status > 299) throw new StartError(`The support server refused the request (${res.status}).`);
-    const body = res.body;
-    if (!body || typeof body.sessionId !== "string" || typeof body.endpointToken !== "string") throw new StartError("The support server sent an unexpected answer.");
-    this.sessionId = body.sessionId;
-    this.endpointToken = body.endpointToken;
-    this.transport.setSession(this.sessionId, this.endpointToken);
+    if (!res.body) throw new StartError("The support server sent an unexpected answer.");
+    this.accept(res.body);
     this.o.log.append({ type: "session_joined", sessionId: this.sessionId, outcome: "success", detail: { server: this.o.config.serverUrl } });
   }
 

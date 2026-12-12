@@ -6,6 +6,7 @@ import { ConfigError, chooseConfigFile, loadAgentConfig } from "./config.js";
 import { LocalLog, defaultLogDir } from "./locallog.js";
 import { privilegeProblem } from "./privilege.js";
 import { AgentSession } from "./session.js";
+import { TicketStore, userDataDir } from "./ticket.js";
 import { TerminalUi } from "./ui/terminal.js";
 
 function fatal(msg: string): never {
@@ -41,7 +42,11 @@ async function main(): Promise<void> {
   const log = new LocalLog(defaultLogDir({ home }));
   const ui = new TerminalUi();
   if (config.dev) ui.notify({ kind: "warning", text: "DEVELOPMENT MODE: this agent only talks to a server on this computer. Employees must not run it like this." });
-  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, extraForbiddenDirs: [dirname(file)] });
+  // The download's one-time join ticket (design v2-ways-to-help D-W6): join.json inside the Mac bundle, or pending-join.json written by the
+  // Windows launcher. Only the Talio transport uses it; the file can never change a setting.
+  const userDir = userDataDir({ home });
+  const ticket = config.transport === "talio" ? new TicketStore({ resourcesDir: dirname(file), userDir, note: (what) => log.append({ type: "join_ticket_note", detail: { what } }) }) : undefined;
+  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, extraForbiddenDirs: [dirname(file), userDir], ...(ticket ? { ticket } : {}) });
 
   // Ctrl+C, closing the window (SIGHUP) and `end` all take the same path.
   let signalled = false;
