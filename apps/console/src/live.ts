@@ -1,6 +1,6 @@
 import { LIMITS, parseJsonText, parseServerToClient, type Capability, type ClientToServer, type Session, type ServerToClient } from "@t-assistance/protocol";
 import { AgentClient, type PeerConnectionCtor } from "@t-assistance/rtc-client";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { signalUrlFor } from "./lib/ws";
 
 export type PeerState = "none" | "connecting" | "open" | "closed";
@@ -17,6 +17,13 @@ export interface LiveState {
   agentSasConfirmed: boolean;
   error?: string;
   screen?: MediaStream;
+  /**
+   * Why the signaling connection is not usable, when it is not: sign-in expired, session gone, the server cannot
+   * be reached (retrying), or this technician left or was removed (final).
+   */
+  problem?: "signin" | "gone" | "forbidden" | "unreachable" | "removed" | "left" | "rejected";
+  /** When the next automatic attempt happens (ms since epoch), while `problem` is "unreachable". */
+  retryAt?: number;
   /** The last check ended before the employee confirmed the code: a new check is starting. */
   recheck?: boolean;
 }
@@ -36,6 +43,7 @@ export interface LiveDeps {
   fetchTicket(sessionId: string): Promise<{ ticket: string }>;
   openSocket(): SocketLike;
   fetchIceServers(sessionId: string): Promise<{ iceServers: unknown[] }>;
+  random(): number;
 }
 
 const WS_OPEN = 1;
@@ -45,8 +53,16 @@ function defaultDeps(): LiveDeps {
     rtc: (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection as PeerConnectionCtor,
     fetchTicket: (id) => api.wsTicket(id),
     openSocket: () => new WebSocket(signalUrlFor(window.location)) as unknown as SocketLike,
+    random: () => Math.random(),
     fetchIceServers: (id) => api.iceServers(id).catch(() => ({ iceServers: [] as RTCIceServer[] })),
   };
+}
+
+/** Back-off for reconnecting to the server: 1 s doubling up to 30 s, plus a little jitter, never above 30 s. */
+export const RETRY_MIN_MS = 1000;
+export const RETRY_MAX_MS = 30_000;
+export function retryDelay(attempt: number, random: () => number = Math.random): number {
+  return Math.min(RETRY_MIN_MS * 2 ** attempt + Math.floor(random() * 250), RETRY_MAX_MS);
 }
 
 export const initialLiveState: LiveState = { signaling: "connecting", peer: "none", sas: null, effective: [], agentSasConfirmed: false };
@@ -72,12 +88,22 @@ export class LiveConnection {
    */
   private generation = 0;
   private readonly deps: LiveDeps;
+  /** Final: this technician left or was removed. Nothing is retried and the tools stay hidden. */
+  private finished = false;
+  private readonly onWake = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (this.state.problem === "unreachable" || (this.state.signaling === "lost" && !this.state.problem)) this.reconnectNow();
+  };
 
   constructor(
     readonly sessionId: string,
     deps: Partial<LiveDeps> = {},
   ) {
     this.deps = { ...defaultDeps(), ...deps };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.onWake);
+      document.addEventListener("visibilitychange", this.onWake);
+    }
   }
 
   subscribe = (cb: () => void): (() => void) => {
@@ -100,10 +126,17 @@ export class LiveConnection {
 
   async start(): Promise<void> {
     this.stopped = false;
+    this.retries = 0;
     const generation = ++this.generation;
     clearTimeout(this.retryTimer);
     this.dropSocket();
     await this.connectSignal(generation);
+  }
+
+  /** "Reconnect now": skip the waiting time and try again immediately. */
+  reconnectNow(): void {
+    if (this.finished || this.stopped) return;
+    void this.start();
   }
 
   private dropSocket(): void {
@@ -121,7 +154,10 @@ export class LiveConnection {
       ({ ticket } = await this.deps.fetchTicket(this.sessionId));
     } catch (err) {
       if (generation !== this.generation) return;
-      this.set({ signaling: "lost", error: err instanceof Error ? err.message : "Cannot reach the server" });
+      if (err instanceof ApiError && err.status === 401) return this.set({ signaling: "lost", problem: "signin", retryAt: undefined, error: undefined });
+      if (err instanceof ApiError && err.status === 404) return this.set({ signaling: "lost", problem: "gone", retryAt: undefined, error: undefined });
+      if (err instanceof ApiError && err.status === 403) return this.set({ signaling: "lost", problem: "forbidden", retryAt: undefined, error: undefined });
+      // 5xx, 429 and network failures: the server is not reachable right now; keep trying.
       this.scheduleRetry();
       return;
     }
@@ -150,20 +186,22 @@ export class LiveConnection {
     };
     ws.onclose = (e) => {
       if (this.ws !== ws || generation !== this.generation || this.stopped) return;
+      if (this.finished) return;
       if (e.code === 4410) return this.set({ signaling: "ended" });
-      if (e.code === 4403 || e.code === 4401) return this.set({ signaling: "lost", error: "The server refused this connection. Sign in again." });
-      this.set({ signaling: "lost" });
+      if (e.code === 4403) return this.set({ signaling: "lost", problem: "forbidden", retryAt: undefined });
+      if (e.code === 4401) return this.set({ signaling: "lost", problem: "signin", retryAt: undefined });
       this.scheduleRetry();
     };
   }
 
   private scheduleRetry(): void {
-    if (this.stopped || this.retries >= 5) return;
-    const wait = Math.min(1000 * 2 ** this.retries, 15_000);
+    if (this.stopped || this.finished) return;
+    const wait = retryDelay(this.retries, () => this.deps.random());
     this.retries++;
     const generation = this.generation;
+    this.set({ signaling: "lost", problem: "unreachable", retryAt: Date.now() + wait });
     this.retryTimer = setTimeout(() => {
-      if (generation === this.generation && !this.stopped) void this.connectSignal(generation);
+      if (generation === this.generation && !this.stopped && !this.finished) void this.connectSignal(generation);
     }, wait);
   }
 
@@ -177,13 +215,19 @@ export class LiveConnection {
         return; // answered on its own socket in connectSignal
       case "welcome":
         this.retries = 0;
-        this.set({ signaling: "open", participantId: m.you.participantId ?? this.state.participantId, session: m.session, error: undefined });
+        this.set({ signaling: "open", participantId: m.you.participantId ?? this.state.participantId, session: m.session, error: undefined, problem: undefined, retryAt: undefined });
         this.maybeStartPeer();
         return;
-      case "session":
+      case "session": {
+        const mine = m.session.participants.find((p) => p.id === this.state.participantId);
+        if (mine && (mine.state === "removed" || mine.state === "left" || mine.state === "rejected")) {
+          this.set({ session: m.session });
+          return this.finish(mine.state);
+        }
         this.set({ session: m.session });
         this.maybeStartPeer();
         return;
+      }
       case "commit":
         await this.client?.handleSignal({ type: "commit", from: "endpoint", commitment: m.commitment });
         return;
@@ -192,6 +236,9 @@ export class LiveConnection {
         return;
       case "ice":
         await this.client?.handleSignal({ type: "ice", from: "endpoint", candidate: m.candidate });
+        return;
+      case "participant_gone":
+        if (m.participantId === this.state.participantId) this.finish(m.reason);
         return;
       case "end":
         this.set({ signaling: "ended" });
@@ -208,11 +255,22 @@ export class LiveConnection {
     }
   }
 
+  /** This technician is no longer in the session: stop everything and say why. */
+  private finish(why: "removed" | "left" | "rejected"): void {
+    this.finished = true;
+    this.generation++;
+    clearTimeout(this.retryTimer);
+    this.remote = undefined;
+    this.client?.close();
+    this.dropSocket();
+    this.set({ signaling: "ended", problem: why, retryAt: undefined, peer: "none", effective: [], sas: null, screen: undefined, recheck: false, error: undefined });
+  }
+
   /** Start the WebRTC peer once the employee has approved this participant. */
   maybeStartPeer(): void {
     const s = this.state.session;
     const me = this.me();
-    if (!s || !me || this.peerStarting || this.state.peer === "open" || this.state.peer === "connecting") return;
+    if (this.finished || !s || !me || this.peerStarting || this.state.peer === "open" || this.state.peer === "connecting") return;
     if (s.status !== "connected" || me.state !== "active" || me.consent.length === 0) return;
     void this.connectPeer();
   }
@@ -278,6 +336,7 @@ export class LiveConnection {
       this.set({ peer: "open", effective: hello.effective, agentSasConfirmed: hello.sasConfirmed, recheck: false });
       this.syncScreen();
     } catch (err) {
+      if (this.finished) return;
       this.set({ peer: "closed", recheck: false, error: err instanceof Error ? err.message : "Could not connect to the employee's computer" });
     } finally {
       this.peerStarting = false;
@@ -286,6 +345,10 @@ export class LiveConnection {
 
   close(): void {
     this.stopped = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.onWake);
+      document.removeEventListener("visibilitychange", this.onWake);
+    }
     this.generation++;
     clearTimeout(this.retryTimer);
     this.client?.close();

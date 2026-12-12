@@ -6,7 +6,7 @@ import { FilesPanel } from "../components/FilesPanel";
 import { Participants } from "../components/Participants";
 import { ShellPanel } from "../components/ShellPanel";
 import { SysinfoPanel } from "../components/SysinfoPanel";
-import { LiveConnection, initialLiveState } from "../live";
+import { LiveConnection, initialLiveState, type LiveState } from "../live";
 import { capabilityLabel, toolState } from "../lib/capabilities";
 import { formatCode, statusLabel } from "../lib/format";
 
@@ -34,6 +34,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
   const web = session?.endpoint?.kind === "web";
   const consented: Capability[] = mine?.consent ?? [];
   const ended = !!session && ["ended", "declined", "expired"].includes(session.status);
+  const gone = st.problem === "removed" || st.problem === "left" || st.problem === "rejected";
   const tabs: Array<{ id: Tab; cap: Capability; label: string }> = web
     ? [
         { id: "screen", cap: "view", label: "Screen" },
@@ -54,7 +55,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1>Live session</h1>
         <div className="row">
-          {mine?.isOwner ? (
+          {gone ? null : mine?.isOwner ? (
             <button type="button" className="danger" onClick={() => api.endSession(sessionId).then(onLeave, (e: Error) => setError(e.message))}>
               End session
             </button>
@@ -67,11 +68,13 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
         </div>
       </div>
       {(error || st.error) && <div className="banner err">{error || st.error}</div>}
-      {st.signaling === "lost" && <div className="banner warn">Connection to the server lost. Trying again...</div>}
-      <div className={`banner ${session?.status === "connected" ? "ok" : "warn"}`}>
-        {session ? statusLabel(session.status) : "Connecting..."}
-        {session?.endpoint && ` - ${session.endpoint.hostname ?? "computer"} (${session.endpoint.kind === "agent" ? "agent" : "browser"})`}
-      </div>
+      <ConnectionProblem st={st} onReconnect={() => live?.reconnectNow()} />
+      {gone ? null : (
+        <div className={`banner ${session?.status === "connected" ? "ok" : "warn"}`}>
+          {session ? statusLabel(session.status) : "Connecting..."}
+          {session?.endpoint && ` - ${session.endpoint.hostname ?? "computer"} (${session.endpoint.kind === "agent" ? "agent" : "browser"})`}
+        </div>
+      )}
 
       {session?.status === "waiting_for_endpoint" && code && (
         <div className="card">
@@ -81,7 +84,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
         </div>
       )}
 
-      <div className="grid">
+      {gone ? null : <div className="grid">
         <div>
           {sasText && (
             <div className="card">
@@ -166,9 +169,58 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
           </div>
           {session && mine && <Participants session={session} me={me} mine={mine} onError={setError} />}
         </div>
-      </div>
+      </div>}
     </div>
   );
+}
+
+const PROBLEM_TEXT: Partial<Record<NonNullable<LiveState["problem"]>, string>> = {
+  gone: "This session no longer exists.",
+  forbidden: "You no longer have access to this session.",
+  removed: "You were removed from this session.",
+  left: "You left this session.",
+  rejected: "The employee did not accept you in this session.",
+};
+
+/** Seconds until `at`, refreshed every second. */
+function useCountdown(at: number | undefined): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at === undefined) return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [at]);
+  return at === undefined ? 0 : Math.max(0, Math.ceil((at - now) / 1000));
+}
+
+function ConnectionProblem({ st, onReconnect }: { st: LiveState; onReconnect(): void }) {
+  const seconds = useCountdown(st.retryAt);
+  if (st.problem === "signin") {
+    return (
+      <div className="banner err">
+        Your sign-in expired. <a href="/">Sign in again</a>
+      </div>
+    );
+  }
+  if (st.problem === "unreachable") {
+    return (
+      <div className="banner warn">
+        Cannot reach the support server, retrying in {seconds} s.{" "}
+        <button type="button" onClick={onReconnect}>Reconnect now</button>
+      </div>
+    );
+  }
+  const text = st.problem ? PROBLEM_TEXT[st.problem] : undefined;
+  if (text) return <div className="banner err">{text}</div>;
+  if (st.signaling === "lost") {
+    return (
+      <div className="banner warn">
+        Connection to the server lost.{" "}
+        <button type="button" onClick={onReconnect}>Reconnect now</button>
+      </div>
+    );
+  }
+  return null;
 }
 
 function Panel({ active, children }: { active: boolean; children: React.ReactNode }) {

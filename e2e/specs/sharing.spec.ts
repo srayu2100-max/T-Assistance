@@ -58,6 +58,10 @@ test("invite a colleague, transfer ownership, remove", async ({ watched }) => {
 
     await carol.getByRole("button", { name: "Remove" }).click();
     await agent.expect(/Bob.*(no longer|removed)/i, 15_000);
+    // L1: the removed technician is told so, and gets no way to reconnect.
+    await expect(bob.getByText("You were removed from this session")).toBeVisible();
+    await expect(bob.getByRole("button", { name: /Reconnect/ })).toHaveCount(0);
+    await expect(bob.getByRole("tab")).toHaveCount(0);
 
     await carol.getByLabel("Command", { exact: true }).fill("echo carol-after");
     await carol.getByRole("button", { name: /Run/ }).click();
