@@ -6,18 +6,21 @@ CI (`npm test`, `cargo test --workspace`). Everything under "Real hardware" has 
 
 ## Deviations from the design text
 
-- Encoding: H.264 (Annex B, baseline-compatible, screen-content mode) through Cisco's OpenH264 (BSD), on every OS,
-  instead of Media Foundation and VideoToolbox. The helper loads Cisco's own binary at run time (`TA_OPENH264`, or a
-  `libopenh264-*`/`openh264-*` file next to the helper) and checks its SHA-256 against the released builds; a copy
-  compiled from source would not carry Cisco's patent licence, so tests compile it but the shipped helper never does.
-  Without the library the helper advertises JPEG only (pure Rust `jpeg-encoder`, always available, not WIC/ImageIO).
-  The installer must download Cisco's library at install time (https://www.openh264.org/faq.html). Resolution is
-  limited by OpenH264 to 3840x2160; larger captures use JPEG.
+- Encoding: H.264 (Annex B, Constrained Baseline) from the OS encoder, as the design says (owner decision, M1-A
+  re-review decision 3): Media Foundation on Windows (`win/mf.rs`), VideoToolbox on macOS (`mac/vt.rs`). No codec library
+  is shipped, downloaded or loaded, so there is no licence or library-validation question. The Windows build uses
+  Microsoft's synchronous software H.264 MFT; hardware encoders are asynchronous MFTs and are a measured follow-up (see
+  the CPU item below). JPEG (pure Rust `jpeg-encoder`, not WIC/ImageIO) is the fallback where there is no OS encoder
+  (Windows N editions, Linux, a failed open) and above 3840x2160. `hello` carries `h264Unavailable` with the reason,
+  and the agent writes it to the employee's log as `h264_unavailable`.
 - Windows capture is GDI `BitBlt`, not DXGI Desktop Duplication.
 - macOS capture is ScreenCaptureKit (`SCScreenshotManager`, macOS 14 and later). Below 14 it uses
   `CGDisplayCreateImage` (works to macOS 13, deprecated in 15), and also when ScreenCaptureKit fails for one frame.
-  ScreenCaptureKit exists from 12.3 but its screenshot call only from 14, and the framework is linked strongly: decide
-  the minimum macOS version before release (a weak link is needed to start on macOS below 12.3).
+  The minimum is macOS 13.3 (owner decision 2): the helper answers `hello` on an older macOS with the error
+  `os_unsupported` and a message naming both versions. ScreenCaptureKit is linked strongly, so on macOS before 12.3 the
+  system itself refuses to start the helper; the app's `LSMinimumSystemVersion` 13.3 must catch that case (see below).
+  The helper's own windows (the banner) are excluded from the capture filter explicitly, by application, in addition to
+  `sharingType = none` (review M5).
 - One viewer at a time. `screen.quality` changes the frame rate while capturing; the width applies at the next start.
 - macOS `DisplayInfo` mixes units: `x`, `y` in points, `width`, `height` in pixels of the captured image.
 - Not in this step (M1-B): the console UI, Talio embedding, and the Chrome end-to-end spec (acceptance items 4 and 5).
@@ -81,9 +84,31 @@ audit order and content. Full stack over loopback WebRTC with a fake helper: fra
 - macOS ScreenCaptureKit: 14 and 15 (permission prompts, the re-confirmation, frame rate and CPU at 5, 10, 15 fps on
   Retina and external displays), 13 (CoreGraphics fallback), the next macOS beta; the banner is absent from the frames
   (`sharingType = none` must be honoured by ScreenCaptureKit); HDR displays (pixel format error message).
-- H.264 on all three platforms: Cisco library found and loaded from the install location; a wrong or missing file gives
-  JPEG; WAN bandwidth and latency with H.264 and with JPEG over a home-internet path; keyframe recovery after packet
-  loss on the console (`screen.keyframe`); 4K display (JPEG fallback above 3840x2160).
+- H.264 from the OS encoder: Windows 10 and 11 on Intel, AMD and NVIDIA machines, and a VM or an N edition without the
+  Media Feature Pack (must give JPEG, and the employee's log must show `h264_unavailable` with the reason); macOS on
+  Apple silicon and Intel (VideoToolbox, including a Mac where it refuses a session). Check the decoded picture in the
+  console, SPS and PPS before every keyframe, a keyframe within one frame of `screen.keyframe` (also right after the
+  encoder skipped a frame), WAN bandwidth and latency with H.264 and with JPEG over a home-internet path, and 4K (a
+  3840x2160 display uses H.264, 3840x2400 uses JPEG).
+- Windows CPU: the software MFT at 1080p and 4K, 5, 10 and 15 fps, with the machine idle and with video playing.
+  Decide whether the asynchronous hardware MFTs are needed.
+- macOS version gate: on 12.7 and 13.0 to 13.2 the agent reports "needs macOS 13.3 or newer" with both versions and does
+  not start the helper's screen service; a pkg or app on macOS 12.2 or older is refused by the system (needs
+  `LSMinimumSystemVersion` 13.3 in the bundle, see below).
+- macOS ScreenCaptureKit rate and CPU (review M5; the one-shot `SCScreenshotManager` call per frame was kept as is):
+  measure frames per second and CPU at 5, 10 and 15 fps on a Retina built-in display, a 4K external display and two
+  displays, on Apple silicon and Intel. Target: 10 fps sustained at Retina with the helper under 25 % of one core. If
+  that is missed, move to `SCStream` (continuous, changed frames only) before the macOS rollout. Also confirm that the
+  banner is absent from the frames now that its application is excluded, and that it stays absent when the banner is
+  shown after capture started (the application list is read again within one second).
+
+## Packaging notes (not in this branch)
+
+- macOS app bundle plist: `LSMinimumSystemVersion` = `13.3`, and `MACOSX_DEPLOYMENT_TARGET=13.3` for the helper build.
+  This branch has no bundle or installer: `scripts/package-agent.mjs` lives on `feature/agent-packages` and today builds a
+  folder with a `.command` launcher, not an `.app`. Whoever adds the macOS `.app` or pkg there must set the key and add
+  an installer check (refuse below 13.3 with a message).
+- Nothing about OpenH264 is needed in any installer: no download step, no settings entry, no Cisco notice.
 
 ## Both
 
