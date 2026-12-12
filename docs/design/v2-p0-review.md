@@ -150,3 +150,48 @@ I made no change to code or git state.
   - `PROTOCOL_VERSION` stays 2 until an endpoint speaks 3;
   - the standalone service answers `not_implemented` for protocol 3 ops and for `elevated`, and uses `SAS_GATED_V2`;
   - the console and the terminal UI compile against the wider union without offering new capabilities.
+
+---
+
+## Verification of fixes (commits 04768c1, af6a6fc, 93bf5ab, 0670a0a)
+
+Reviewer: advisor, 12 Dec 2026. Read-only: this section is my only change. Every claim below was checked in
+`git diff 7b28cc8..0670a0a`. I also ran a throwaway probe test, deleted afterwards, against the real helpers.
+
+### Tests observed
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | exit 0 |
+| `npx vitest run` | **38 files, 745 tests, all passed** |
+| Probe: `packSysinfoParts` with 5 000 wide rows, and `packRegListParts` with 2 000 keys of 900 characters | Every part is within `ctlMessageBytes`, passes `parseJsonText`, and parses with `CtlEventSchema`; the whole probe ran in under 0.6 s |
+| Probe: `checkOpShape({op: "__proto__", …})` | `unknown_op` (no prototype lookup) |
+
+### Findings
+
+| # | Status | Evidence |
+| --- | --- | --- |
+| M1 | **Fixed** | `paging.ts`: `packJsonParts` splits by serialised UTF-8 size (`ctlMessageBytes − 4 KiB`). It keeps order, always emits a `last` part (an empty part for an empty list), replaces an item too big for one part with a marker, and throws if even the marker cannot fit. There are wrappers for `sysinfo.part`, `fs.list`, `reg.list` and `reg.search`. `reg.list` and `reg.search` now carry `seq` and `last` (types and schemas). `limits.ts` says the count limits bound a whole listing. |
+| M2 | **Fixed** | `MFA_GATED` holds `control`, `sysinfo`, `shell`, `files_*`, `registry_write` and `elevated`, and excludes `view` and `chat`. `sasGatedFor(kind, protocol)` returns the v2 list for `web` and for protocol < 3. The standalone service (`policy.ts`, `manager.ts`) and the console use it. The resync note for Talio's `needMfa` and `effectiveCaps` is in the doc comment. |
+| L1 | **Fixed** | `checkOpShape` checks an own-property op, `summary.op` = op, no `elevated` capability, and capability = `OP_CAPABILITY[op]`, then returns `requiredCapabilities`. Talio must call it in the ME resync before indexing `OP_TABLE`. |
+| L2 | **Fixed** | `DeviceKeySchema` `x`/`y` are `^[A-Za-z0-9_-]{43}$`, so the thumbprint string is unambiguous. |
+| L3 | **Fixed** | DWORD is a number ≤ 2³²−1; QWORD is a decimal string ≤ 2⁶⁴−1 (BigInt check); BINARY and NONE are even-length hex. `regDataMatchesType` is applied in `reg.write` and `RegValueSchema`; a truncated value skips it. |
+| L4 | **Fixed** | `ScreenAssembler` reports `needKeyframe` once per loss and re-arms after a keyframe completes. The doc comment says the console retries on its own timer (≤ 1 per 500 ms). |
+| L5 | **Fixed** | The template is short: the code, the expiry, the join link and four steps. Download links are fixed Talio URLs (`/download/agent-windows`, `-mac`, `-mac-intel`) and `agentDownloadUrl` is gone. The join link must be https on `talioenterprisesuite.cloud` (or a subdomain), with no credentials and no port. English, Thai and Lao (`la` is accepted as Lao). The safety line is kept. D16 is updated in `v2-complete.md`. |
+| L6 | **Fixed** | `containsCode` URL-decodes up to three times and strips separators between digits, so grouped, dashed and `%20` forms are refused. |
+| Info (display) | Fixed | Encode and decode refuse display > 63. |
+| Info (hours) | Fixed | `from < to` is required; overnight windows are two entries (documented). |
+
+### New findings (none block the merge)
+
+| # | Sev | Where | Problem | Fix (in the milestone named) |
+| --- | --- | --- | --- | --- |
+| V1 | Low | `packages/protocol/src/invite-text.ts` `INVITE_DOWNLOADS`, `INVITE_HOST` | The three `/download/agent-*` URLs are now in every e-mail, but nothing in Talio serves them yet. Because the host is a constant, a staging or preview deployment cannot produce a valid invitation either. | **ME:** add the three routes on Talio's Cloudflare site, redirecting to the newest `ta.release` file for the platform (with a test that each route resolves). Keep the host fixed for production. |
+| V2 | Low | `schemas.ts` `reg.write` refine | A `set_value` without `type` (or without `data`) passes the schema, because the type check runs only when both are present. | **M7-A:** make the schema require `type` and `data` for `set_value`, and forbid them for `delete_key` and `create_key` (a `superRefine` on `action`), with tests. |
+| V3 | Info | `invite-text.ts` Thai and Lao strings | These are machine-written, like Talio's L8. | A native speaker reviews them before the first e-mail goes out. |
+
+### Verdict
+
+**Ready to merge.** Every finding is fixed, and the fixes introduced no regression. They are tested in the suite and
+confirmed by my probe. V1 and V2 belong to ME and M7-A. At the ME resync, Talio MUST switch `needMfa` to `MFA_GATED` and
+`effectiveCaps` / `authorizeOp` to `sasGatedFor`, and call `checkOpShape` before `OP_TABLE`.
