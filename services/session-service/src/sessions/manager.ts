@@ -2,7 +2,7 @@ import { createHash, createPublicKey, randomUUID } from "node:crypto";
 import {
   ALL_CAPABILITIES,
   LIMITS,
-  SAS_GATED,
+  sasGatedFor,
   redactCommand,
   sanitizeForDisplay,
   type AuditActor,
@@ -989,7 +989,7 @@ export class SessionManager {
     if (!kind || !ENDPOINT_CAPABILITIES[kind].includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.ceiling.includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.consent.includes(entry.cap)) return deny("not_granted");
-    if (SAS_GATED.includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
+    if (sasGatedFor(kind, 2).includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
     if (msg.op === "sysinfo.get" && !this.sysinfoLimiter.take(`${sessionId}:${msg.participantId}`)) return deny("rate_limited");
     if (rec.ops.has(msg.opId)) return deny("bad_request");
     if (rec.ops.size >= MAX_OPS_PER_SESSION) {

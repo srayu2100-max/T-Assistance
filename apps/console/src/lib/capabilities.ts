@@ -1,4 +1,4 @@
-import { ALL_CAPABILITIES, SAS_GATED_V2, type Capability } from "@t-assistance/protocol";
+import { ALL_CAPABILITIES, sasGatedFor, type Capability } from "@t-assistance/protocol";
 
 export const CAPABILITY_LABELS: Record<Capability, { label: string; help: string }> = {
   view: { label: "View screen", help: "See the employee's screen (browser sharing only)." },
@@ -37,7 +37,7 @@ export type ToolState = { enabled: true } | { enabled: false; reason: string };
 export function toolState(cap: Capability, effective: readonly Capability[], consented: readonly Capability[], sasConfirmed: boolean): ToolState {
   if (effective.includes(cap)) return { enabled: true };
   if (!consented.includes(cap)) return { enabled: false, reason: `The employee has not allowed "${capabilityLabel(cap)}". You can ask for it from the participants panel.` };
-  if (SAS_GATED_V2.includes(cap) && !sasConfirmed) return { enabled: false, reason: "Waiting for the employee to confirm the security code." };
+  if (sasGatedFor("agent", 2).includes(cap) && !sasConfirmed) return { enabled: false, reason: "Waiting for the employee to confirm the security code." };
   return { enabled: false, reason: "Not available right now." };
 }
 

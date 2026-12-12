@@ -10,12 +10,14 @@ import {
   CtlRequestSchema,
   ErrorCodeSchema,
   LIMITS,
+  MFA_GATED,
   OP_CAPABILITY,
   OpAuthorizeSchema,
   PROTOCOL_V3,
   PROTOCOL_VERSION,
   SAS_GATED,
   SAS_GATED_V2,
+  sasGatedFor,
   ServerToClientSchema,
   SessionSchema,
   V2_CAPABILITIES,
@@ -369,5 +371,26 @@ describe("protocol 2 compatibility with the old strict schema (checklist 45)", (
   it("the unclipped list is refused by the old schema (so the clipping is what protects old agents)", () => {
     expect(OldCapabilityListSchema.safeParse([...ALL_CAPABILITIES]).success).toBe(false);
     expect(OldCapabilityListSchema.safeParse(["control"]).success).toBe(false);
+  });
+});
+
+describe("two-step and SAS lists are separate (review M2)", () => {
+  it("MFA_GATED excludes view and chat and holds the senior capabilities", () => {
+    expect(MFA_GATED).not.toContain("view");
+    expect(MFA_GATED).not.toContain("chat");
+    for (const c of ["control", "sysinfo", "shell", "files_push", "files_pull", "files_manage", "registry_write", "elevated"] as const) {
+      expect(MFA_GATED).toContain(c);
+    }
+  });
+  it("sasGatedFor: web and protocol 2 keep the v2 list; protocol 3 agents gate view and control", () => {
+    expect(sasGatedFor("web", 3)).not.toContain("view");
+    expect(sasGatedFor("web", 3)).toEqual(SAS_GATED_V2);
+    expect(sasGatedFor("agent", 2)).toEqual(SAS_GATED_V2);
+    expect(sasGatedFor("agent", 3)).toContain("view");
+    expect(sasGatedFor("agent", 3)).toContain("control");
+    expect(sasGatedFor("agent", 3)).toEqual(SAS_GATED);
+  });
+  it("the v2 list is exactly what Talio gates today", () => {
+    expect([...SAS_GATED_V2]).toEqual(["sysinfo", "shell", "files_push", "files_pull"]);
   });
 });

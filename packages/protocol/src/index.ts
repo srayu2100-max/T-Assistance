@@ -58,6 +58,28 @@ export const SAS_GATED: readonly Capability[] = [
 ];
 /** What a protocol 1 or 2 server gates behind the SAS: the screen view of the web endpoint never was. */
 export const SAS_GATED_V2: readonly Capability[] = ["sysinfo", "shell", "files_push", "files_pull"];
+/**
+ * The senior capabilities that need the technician's second step (two-step) when `require_two_step` is on.
+ * `view` and `chat` are deliberately absent: a plain technician may open a view-and-chat session without it.
+ */
+export const MFA_GATED: readonly Capability[] = [
+  "control",
+  "sysinfo",
+  "shell",
+  "files_push",
+  "files_pull",
+  "files_manage",
+  "registry_write",
+  "elevated",
+];
+/**
+ * Which capabilities wait for the SAS on this endpoint. Web endpoints and protocol 1 and 2 agents keep the v2 list
+ * (the browser screen share never waited for the SAS); only protocol 3 agents gate `view` and `control` too.
+ * Talio's `needMfa` and `effectiveCaps` MUST use this (and `MFA_GATED`), never `SAS_GATED` directly (resync note for ME).
+ */
+export function sasGatedFor(kind: EndpointKind, protocol: number): readonly Capability[] {
+  return kind === "web" || protocol < 3 ? SAS_GATED_V2 : SAS_GATED;
+}
 /** Clips a capability list to what an endpoint of the given protocol version can parse. Order is kept. */
 export function capsForProtocol(caps: readonly Capability[], protocol: number): Capability[] {
   return protocol >= 3 ? [...caps] : caps.filter((c) => V2_CAPABILITIES.includes(c));
