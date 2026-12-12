@@ -30,6 +30,27 @@ describe("invite text (D16, short form)", () => {
     expect(text).not.toMatch(/github/i);
   });
 
+  it("is laid out for Talio's mail frame: one paragraph per item, join line is a button line", () => {
+    for (const [lang, button] of [["en", "Join and type the code"], ["th", "เข้าร่วมแล้วพิมพ์รหัส"], ["lo", "ເຂົ້າຮ່ວມ ແລ້ວພິມລະຫັດ"]] as const) {
+      const { text } = buildInviteText({ ...base, lang });
+      expect(text).not.toContain("Join link");
+      const paras = text.split(/\n{2,}/);
+      const sections = lang === "en" ? 1 : 2;
+      expect(paras).toHaveLength(sections * 6 + (sections - 1));
+      const sec = paras.slice(0, 6);
+      expect(sec[1]).toMatch(/^[^:\n]+: 123 456 789$/);
+      expect(sec[2]).toMatch(/^[^:\n]+: 2026-12-12 14:30 \(Asia\/Bangkok\)$/);
+      expect(sec[3]).toBe(`${button}: ${base.joinUrl}`);
+      expect(button.length).toBeGreaterThanOrEqual(2);
+      expect(button.length).toBeLessThanOrEqual(40);
+      expect(button).not.toContain(":");
+      expect(sec[4]!.split("\n")).toHaveLength(8);
+      expect(sec[4]).toContain("Mac (Apple): https://talioenterprisesuite.cloud/download/agent-mac\n");
+      expect(sec[4]).toContain("Mac (Intel): https://talioenterprisesuite.cloud/download/agent-mac-intel");
+      expect(sec[5]).toMatch(/IT|ไอที|ໄອທີ/);
+    }
+  });
+
   it("is short: under 1 000 characters in English", () => {
     expect(buildInviteText(base).text.length).toBeLessThan(1000);
   });

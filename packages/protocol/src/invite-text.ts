@@ -115,7 +115,8 @@ interface Strings {
   intro: (name: string, account: string, company: string) => string;
   codeLabel: string;
   expiresLabel: string;
-  joinLabel: string;
+  /** Button label in Talio's mail frame: 2-40 chars, no colon. */
+  joinButton: string;
   stepsTitle: string;
   step1: string;
   step2: string;
@@ -130,7 +131,7 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) from IT would like to help you with your computer.`,
     codeLabel: "Your help code",
     expiresLabel: "Valid until",
-    joinLabel: "Join link",
+    joinButton: "Join and type the code",
     stepsTitle: "How to join:",
     step1: "1. Download T-Assistance Agent:",
     step2: "2. Install it and open it.",
@@ -143,7 +144,7 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) จากฝ่ายไอทีต้องการช่วยแก้ปัญหาคอมพิวเตอร์ของคุณ`,
     codeLabel: "รหัสขอความช่วยเหลือของคุณ",
     expiresLabel: "ใช้ได้ถึง",
-    joinLabel: "ลิงก์เข้าร่วม",
+    joinButton: "เข้าร่วมแล้วพิมพ์รหัส",
     stepsTitle: "วิธีเข้าร่วม:",
     step1: "1. ดาวน์โหลด T-Assistance Agent:",
     step2: "2. ติดตั้งและเปิดโปรแกรม",
@@ -156,7 +157,7 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) ຈາກຝ່າຍໄອທີ ຕ້ອງການຊ່ວຍແກ້ໄຂບັນຫາຄອມພິວເຕີຂອງທ່ານ`,
     codeLabel: "ລະຫັດຂໍຄວາມຊ່ວຍເຫຼືອຂອງທ່ານ",
     expiresLabel: "ໃຊ້ໄດ້ເຖິງ",
-    joinLabel: "ລິ້ງເຂົ້າຮ່ວມ",
+    joinButton: "ເຂົ້າຮ່ວມ ແລ້ວພິມລະຫັດ",
     stepsTitle: "ວິທີເຂົ້າຮ່ວມ:",
     step1: "1. ດາວໂຫຼດ T-Assistance Agent:",
     step2: "2. ຕິດຕັ້ງ ແລ້ວເປີດໂປຣແກຣມ",
@@ -170,24 +171,24 @@ function one(
   s: Strings,
   f: { name: string; account: string; company: string; code: string; expiry: string; join: string },
 ): string {
+  // Every item is its own paragraph (blank line between), so Talio's mail frame shows the join line as a button.
   return [
     s.intro(f.name, f.account, f.company),
-    "",
     `${s.codeLabel}: ${f.code}`,
     `${s.expiresLabel}: ${f.expiry}`,
-    `${s.joinLabel}: ${f.join}`,
-    "",
-    s.stepsTitle,
-    s.step1,
-    `   Windows: ${INVITE_DOWNLOADS.windows}`,
-    `   Mac (Apple): ${INVITE_DOWNLOADS.mac}`,
-    `   Mac (Intel): ${INVITE_DOWNLOADS.macIntel}`,
-    s.step2,
-    s.step3,
-    s.step4,
-    "",
+    `${s.joinButton}: ${f.join}`,
+    [
+      s.stepsTitle,
+      s.step1,
+      `   Windows: ${INVITE_DOWNLOADS.windows}`,
+      `   Mac (Apple): ${INVITE_DOWNLOADS.mac}`,
+      `   Mac (Intel): ${INVITE_DOWNLOADS.macIntel}`,
+      s.step2,
+      s.step3,
+      s.step4,
+    ].join("\n"),
     s.safety,
-  ].join("\n");
+  ].join("\n\n");
 }
 
 /** Every value is sanitised and the join link is checked, so a technician's name can never break out of the text. */
