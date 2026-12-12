@@ -1,8 +1,9 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { LIMITS, type ErrorCode, type ShellKind } from "@t-assistance/protocol";
+import { selfCheckJob, type SelfCheckResult, type SpawnFn } from "../helper.js";
 
 export interface ShellExit {
   exitCode: number | null;
@@ -38,6 +39,33 @@ export interface ShellRunnerOptions {
   killGraceMs?: number;
   /** After the shell exits, how long to wait for stdio to close before giving up on stragglers. */
   stdioDrainMs?: number;
+  /**
+   * Windows only: absolute path of `ta-helper.exe`. Every shell command then runs as `ta-helper job -- <shell> <args>`
+   * (design D3). Without it, or when the self-check fails, no shell is available on Windows (fail closed).
+   */
+  helperPath?: string;
+  /** Test hooks. */
+  spawn?: SpawnFn;
+  execFile?: typeof execFile;
+}
+
+/** The command line pieces for a Windows child, quoted the way the CRT parses them (for the helper's raw tail). */
+export function quoteWindowsArg(arg: string): string {
+  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === "\\") {
+      backslashes++;
+    } else if (ch === '"') {
+      out += "\\".repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      out += "\\".repeat(backslashes) + ch;
+      backslashes = 0;
+    }
+  }
+  return out + "\\".repeat(backslashes * 2) + '"';
 }
 
 export type StartResult =
@@ -73,6 +101,8 @@ export class ShellRunner {
   private readonly drainMs: number;
   private readonly running = new Set<Running>();
   private readonly starts = new Map<string, number[]>();
+  private jobCheck: "unchecked" | "ok" | "failed" = "unchecked";
+  private jobCheckReason = "";
 
   constructor(private readonly opts: ShellRunnerOptions) {
     this.platform = opts.platform ?? process.platform;
@@ -82,11 +112,33 @@ export class ShellRunner {
     this.drainMs = opts.stdioDrainMs ?? 2000;
   }
 
+  /**
+   * Windows: run `ta-helper job --selftest` once (at start). On any other OS there is nothing to check.
+   * A failure removes the shell capability; there is no fallback to unjobbed execution (design D3).
+   */
+  async selfCheck(): Promise<SelfCheckResult> {
+    if (this.platform !== "win32") return { ok: true };
+    const r: SelfCheckResult = this.opts.helperPath
+      ? await selfCheckJob(this.opts.helperPath, { spawn: this.opts.spawn, env: this.opts.env })
+      : { ok: false, reason: "ta-helper is not configured" };
+    this.jobCheck = r.ok ? "ok" : "failed";
+    this.jobCheckReason = r.ok ? "" : r.reason;
+    return r;
+  }
+
+  /** False on Windows until the job self-check has passed. */
+  get shellUsable(): boolean {
+    return this.platform !== "win32" || this.jobCheck === "ok";
+  }
+  get unusableReason(): string {
+    return this.shellUsable ? "" : this.jobCheck === "unchecked" ? "the helper self-check has not run" : this.jobCheckReason;
+  }
+
   /** Absolute path of a shell, or undefined if it is not available on this OS. */
   shellPath(kind: ShellKind): string | undefined {
     if (this.platform === "win32") {
-      if (kind === "cmd") return join(this.systemRoot, "System32", "cmd.exe");
-      if (kind === "powershell") return join(this.systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      if (kind === "cmd") return win32.join(this.systemRoot, "System32", "cmd.exe");
+      if (kind === "powershell") return win32.join(this.systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
       return undefined;
     }
     const p = kind === "sh" ? "/bin/sh" : kind === "bash" ? "/bin/bash" : kind === "zsh" ? "/bin/zsh" : undefined;
@@ -94,6 +146,7 @@ export class ShellRunner {
   }
 
   availableShells(): ShellKind[] {
+    if (!this.shellUsable) return [];
     const all: ShellKind[] = this.platform === "win32" ? ["cmd", "powershell"] : ["sh", "bash", "zsh"];
     return all.filter((k) => this.shellPath(k) !== undefined);
   }
@@ -128,8 +181,9 @@ export class ShellRunner {
     if (Buffer.byteLength(req.command, "utf8") > LIMITS.commandBytes) {
       return { ok: false, code: "too_large", message: `Command is longer than ${LIMITS.commandBytes} bytes` };
     }
-    const file = this.shellPath(req.shell);
-    if (!file) return { ok: false, code: "bad_request", message: `Shell ${req.shell} is not available on this computer` };
+    if (!this.shellUsable) return { ok: false, code: "helper_unavailable", message: `Commands are unavailable on this computer: ${this.unusableReason}` };
+    const shellFile = this.shellPath(req.shell);
+    if (!shellFile) return { ok: false, code: "bad_request", message: `Shell ${req.shell} is not available on this computer` };
     const timeoutMs = Math.min(req.timeoutMs ?? LIMITS.shellDefaultTimeoutMs, LIMITS.shellMaxTimeoutMs);
     if (timeoutMs < 1) return { ok: false, code: "bad_request", message: "Invalid timeout" };
 
@@ -147,11 +201,22 @@ export class ShellRunner {
     recent.push(t);
     this.starts.set(req.participantId, recent);
 
-    const { args, verbatim } = this.args(req.shell, req.command);
+    const shellArgs = this.args(req.shell, req.command);
     const posix = this.platform !== "win32";
+    // Windows: `ta-helper job -- <shell> <args>`. The helper copies everything after the shell verbatim, so each
+    // argument is quoted here (cmd's own /s quoting is already in the argument) and node must not quote again.
+    let file = shellFile;
+    let args = shellArgs.args;
+    let verbatim = shellArgs.verbatim;
+    if (!posix) {
+      file = this.opts.helperPath as string;
+      args = ["job", "--", quoteWindowsArg(shellFile), ...(shellArgs.verbatim ? shellArgs.args : shellArgs.args.map(quoteWindowsArg))];
+      verbatim = true;
+    }
+    const spawnFn = this.opts.spawn ?? spawn;
     let child: ChildProcess;
     try {
-      child = spawn(file, args, {
+      child = spawnFn(file, args, {
         cwd: this.opts.home,
         env: childEnv(this.opts.env ?? process.env),
         stdio: ["ignore", "pipe", "pipe"],
@@ -216,7 +281,14 @@ export class ShellRunner {
           }
         }
       } else {
-        execFile(join(this.systemRoot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => undefined);
+        // The helper owns the job: ending it closes the job and Windows kills the whole tree (design D3).
+        // taskkill /T stays as a second step.
+        try {
+          child.kill(sig);
+        } catch {
+          /* already gone */
+        }
+        (this.opts.execFile ?? execFile)(win32.join(this.systemRoot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => undefined);
       }
     };
 

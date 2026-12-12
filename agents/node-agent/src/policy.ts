@@ -26,6 +26,8 @@ export type PolicyResult = { ok: true } | { ok: false; code: ErrorCode; message:
 export class AgentPolicy {
   private readonly state = new Map<string, ParticipantPolicyState>();
   signalingConnected = false;
+  /** Capabilities this agent cannot provide right now (for example `shell` on Windows without a working helper). */
+  private readonly unavailable = new Set<Capability>();
 
   constructor(private readonly requireSas = true) {}
   get sasRequired(): boolean {
@@ -39,6 +41,14 @@ export class AgentPolicy {
       this.state.set(pid, s);
     }
     return s;
+  }
+
+  setUnavailable(caps: readonly Capability[]): void {
+    this.unavailable.clear();
+    for (const c of caps) this.unavailable.add(c);
+  }
+  isUnavailable(cap: Capability): boolean {
+    return this.unavailable.has(cap);
   }
 
   has(pid: string): boolean {
@@ -90,6 +100,9 @@ export class AgentPolicy {
   mayPerform(pid: string, cap: Exclude<Capability, "view">): PolicyResult {
     if (!this.signalingConnected) {
       return { ok: false, code: "not_authorized_by_server", message: "Not connected to the support server" };
+    }
+    if (this.unavailable.has(cap)) {
+      return { ok: false, code: "helper_unavailable", message: `${cap} is not available on this computer right now` };
     }
     const s = this.state.get(pid);
     if (!s || !s.active || !s.consent.has(cap)) {
