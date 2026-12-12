@@ -7,6 +7,7 @@ export default defineConfig({
       "packages/rtc-client",
       "services/session-service",
       "agents/node-agent",
+      "scripts",
       "apps/console",
       "apps/web-endpoint",
     ],
