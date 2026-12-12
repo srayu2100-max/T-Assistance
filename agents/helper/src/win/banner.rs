@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 enum Cmd {
-    Update(Vec<String>, Vec<ButtonSpec>),
+    Update(u32, Vec<String>, Vec<ButtonSpec>),
     Hide,
 }
 
@@ -30,8 +30,8 @@ impl WindowBanner {
 }
 
 impl Banner for WindowBanner {
-    fn show(&mut self, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
-        let cmd = Cmd::Update(lines.to_vec(), buttons.to_vec());
+    fn show(&mut self, seq: u32, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
+        let cmd = Cmd::Update(seq, lines.to_vec(), buttons.to_vec());
         if let Some(tx) = &self.cmds {
             if tx.send(cmd).is_ok() {
                 return Ok(());
@@ -39,7 +39,7 @@ impl Banner for WindowBanner {
         }
         // First call, or the window thread has ended: start a new one.
         let (tx, rx) = mpsc::channel();
-        tx.send(Cmd::Update(lines.to_vec(), buttons.to_vec())).map_err(|_| "banner channel".to_string())?;
+        tx.send(Cmd::Update(seq, lines.to_vec(), buttons.to_vec())).map_err(|_| "banner channel".to_string())?;
         let events = self.events.clone();
         std::thread::Builder::new().name("banner-window".into()).spawn(move || window_thread(rx, events)).map_err(|e| e.to_string())?;
         self.cmds = Some(tx);
@@ -131,7 +131,7 @@ fn tick(hwnd: HWND) {
                 unsafe { DestroyWindow(hwnd) };
                 return;
             }
-            Cmd::Update(lines, buttons) => build(hwnd, &lines, &buttons),
+            Cmd::Update(seq, lines, buttons) => build(hwnd, seq, &lines, &buttons),
         }
     }
     unsafe {
@@ -147,7 +147,7 @@ fn tick(hwnd: HWND) {
     }
 }
 
-fn build(hwnd: HWND, lines: &[String], buttons: &[ButtonSpec]) {
+fn build(hwnd: HWND, seq: u32, lines: &[String], buttons: &[ButtonSpec]) {
     unsafe {
         STATE.with(|s| {
             let mut guard = s.borrow_mut();
@@ -198,7 +198,7 @@ fn build(hwnd: HWND, lines: &[String], buttons: &[ButtonSpec]) {
             SetWindowPos(hwnd, HWND_TOPMOST, left.max(0), px(8), width, height, SWP_NOACTIVATE);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             if IsWindowVisible(hwnd) != 0 {
-                let _ = st.events.send(BannerEvent::Shown);
+                let _ = st.events.send(BannerEvent::Shown(seq));
             }
         });
     }

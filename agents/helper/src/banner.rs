@@ -17,8 +17,8 @@ pub enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Tell the agent `banner.shown`.
-    Announce,
+    /// Tell the agent `banner.shown`, echoing the number of the update.
+    Announce(u32),
     /// The banner went away by itself: stop capture, tell the agent `banner.closed`, release input.
     Lost,
     /// A button was pressed; forward it.
@@ -61,14 +61,14 @@ impl Gate {
 
     pub fn on_event(&mut self, ev: &BannerEvent) -> Effect {
         match ev {
-            BannerEvent::Shown => match self.phase {
+            BannerEvent::Shown(seq) => match self.phase {
                 // A `Shown` for a banner nobody asked for is ignored: it must never open the gate.
                 Phase::Hidden => Effect::None,
                 Phase::Pending => {
                     self.phase = Phase::Visible;
-                    Effect::Announce
+                    Effect::Announce(*seq)
                 }
-                Phase::Visible => Effect::Announce,
+                Phase::Visible => Effect::Announce(*seq),
             },
             BannerEvent::Closed => {
                 let was = self.phase;
@@ -107,7 +107,7 @@ mod tests {
         g.show_requested();
         assert_eq!(g.phase(), Phase::Pending);
         assert!(!g.may_stream(), "asking for the banner is not the banner");
-        assert_eq!(g.on_event(&BannerEvent::Shown), Effect::Announce);
+        assert_eq!(g.on_event(&BannerEvent::Shown(7)), Effect::Announce(7));
         assert!(g.may_stream());
     }
 
@@ -115,7 +115,7 @@ mod tests {
     fn closing_the_banner_closes_the_gate_and_reports_a_loss() {
         let mut g = Gate::default();
         g.show_requested();
-        g.on_event(&BannerEvent::Shown);
+        g.on_event(&BannerEvent::Shown(1));
         assert_eq!(g.on_event(&BannerEvent::Closed), Effect::Lost);
         assert!(!g.may_stream());
         // A second close, or a close with no banner, is not news.
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn an_unrequested_shown_cannot_open_the_gate() {
         let mut g = Gate::default();
-        assert_eq!(g.on_event(&BannerEvent::Shown), Effect::None);
+        assert_eq!(g.on_event(&BannerEvent::Shown(1)), Effect::None);
         assert!(!g.may_stream());
     }
 
@@ -136,7 +136,7 @@ mod tests {
     fn a_requested_hide_is_not_a_loss_and_an_update_keeps_the_banner() {
         let mut g = Gate::default();
         g.show_requested();
-        g.on_event(&BannerEvent::Shown);
+        g.on_event(&BannerEvent::Shown(1));
         g.show_requested(); // update in place
         assert!(g.may_stream());
         g.hide_requested();
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(g.on_event(&BannerEvent::Button("stop".into())), Effect::None);
         g.show_requested();
         assert_eq!(g.on_event(&BannerEvent::Button("stop".into())), Effect::None, "not visible yet");
-        g.on_event(&BannerEvent::Shown);
+        g.on_event(&BannerEvent::Shown(1));
         assert_eq!(g.on_event(&BannerEvent::Button("stop".into())), Effect::Button);
         assert!(is_known_button("stop") && is_known_button("stop_control") && is_known_button("chat") && is_known_button("end"));
         assert!(!is_known_button("rm"));

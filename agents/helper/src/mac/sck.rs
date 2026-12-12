@@ -16,6 +16,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// SCStreamErrorUserDeclined: the person has not allowed Screen Recording for this app.
+const SC_STREAM_ERROR_USER_DECLINED: isize = -3801;
 /// kCVPixelFormatType_32BGRA
 const PIXEL_FORMAT_BGRA: u32 = 0x4247_5241;
 
@@ -42,10 +44,11 @@ pub enum SckError {
 }
 
 fn shareable_displays() -> Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, SckError> {
-    let (tx, rx) = mpsc::channel::<Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, ()>>();
-    let block = RcBlock::new(move |content: *mut SCShareableContent, _err: *mut NSError| {
+    let (tx, rx) = mpsc::channel::<Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, Option<isize>>>();
+    let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         let out = if content.is_null() {
-            Err(())
+            // Safety: when not null, the system passes a valid error for the duration of the call.
+            Err(if err.is_null() { None } else { Some(unsafe { (*err).code() }) })
         } else {
             // Safety: the system passes a valid object for the duration of the call.
             let list: Retained<NSArray<SCDisplay>> = unsafe { (*content).displays() };
@@ -56,8 +59,15 @@ fn shareable_displays() -> Result<Vec<(u32, Sendable<Retained<SCDisplay>>)>, Sck
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&block) };
     match rx.recv_timeout(ANSWER_TIMEOUT) {
         Ok(Ok(v)) => Ok(v),
-        // An error here is what the system gives when Screen Recording is not allowed.
-        Ok(Err(())) => Err(SckError::Permission),
+        // Only the real permission error is reported as one: the system's "user declined" code, or a Screen Recording
+        // grant that is not there. Any other failure is temporary; the caller retries it or falls back to CoreGraphics.
+        Ok(Err(code)) => {
+            if code == Some(SC_STREAM_ERROR_USER_DECLINED) || !cg::screen_recording_granted() {
+                Err(SckError::Permission)
+            } else {
+                Err(SckError::Failed(format!("ScreenCaptureKit could not list the displays (code {})", code.map_or("none".to_string(), |c| c.to_string()))))
+            }
+        }
         Err(_) => Err(SckError::Failed("ScreenCaptureKit did not answer".into())),
     }
 }

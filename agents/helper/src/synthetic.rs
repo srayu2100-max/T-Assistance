@@ -76,8 +76,8 @@ pub struct AlwaysVisibleBanner {
 }
 
 impl Banner for AlwaysVisibleBanner {
-    fn show(&mut self, _lines: &[String], _buttons: &[ButtonSpec]) -> Result<(), String> {
-        self.events.send(BannerEvent::Shown).map_err(|_| "the helper is shutting down".to_string())
+    fn show(&mut self, seq: u32, _lines: &[String], _buttons: &[ButtonSpec]) -> Result<(), String> {
+        self.events.send(BannerEvent::Shown(seq)).map_err(|_| "the helper is shutting down".to_string())
     }
     fn hide(&mut self) {}
 }

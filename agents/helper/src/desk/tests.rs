@@ -116,10 +116,10 @@ struct FakeBanner {
     confirm: bool,
 }
 impl Banner for FakeBanner {
-    fn show(&mut self, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
+    fn show(&mut self, seq: u32, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
         self.probe.banner_shows.lock().unwrap().push((lines.to_vec(), buttons.to_vec()));
         if self.confirm {
-            self.events.send(BannerEvent::Shown).unwrap();
+            self.events.send(BannerEvent::Shown(seq)).unwrap();
         }
         Ok(())
     }
@@ -300,7 +300,7 @@ fn nothing_is_captured_until_the_banner_is_confirmed() {
     r.start_capture(30);
     wait("second refusal", || r.out.json().iter().filter(|m| m["code"] == "banner_required").count() == 2);
     // A confirmation arrives: now it works.
-    r.fire(BannerEvent::Shown);
+    r.fire(BannerEvent::Shown(0));
     wait("banner.shown", || r.has("banner.shown"));
     r.start_capture(30);
     wait("capture.started", || r.has("capture.started"));
@@ -617,4 +617,15 @@ fn h264_not_available_falls_back_to_jpeg_when_the_console_accepts_it() {
     wait("capture.started", || r.has("capture.started"));
     let (out, _) = r.finish();
     assert_eq!(out.json().iter().find(|m| m["t"] == "capture.started").unwrap()["codec"], "jpeg");
+}
+
+#[test]
+fn banner_shown_echoes_the_number_of_the_update() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"banner.show","seq":41,"lines":["Right now: Alex is viewing your screen"],"buttons":[{"name":"stop","label":"Stop"}]}));
+    wait("shown 41", || r.out.json().iter().any(|m| m["t"] == "banner.shown" && m["seq"] == 41));
+    r.send(json!({"t":"banner.show","seq":42,"lines":["Right now: Alex is controlling your screen"],"buttons":[{"name":"stop","label":"Stop"}]}));
+    wait("shown 42", || r.out.json().iter().any(|m| m["t"] == "banner.shown" && m["seq"] == 42));
+    r.finish();
 }

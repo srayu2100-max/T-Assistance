@@ -210,8 +210,10 @@ impl Desk {
         if lines.is_empty() {
             return self.out.error("bad_message", "the banner needs at least one line");
         }
+        // The agent numbers its updates and waits for its own number back (review L6). Absent means 0.
+        let seq = msg.get("seq").and_then(Value::as_u64).filter(|s| *s <= u32::MAX as u64).unwrap_or(0) as u32;
         lock(&self.shared.gate).show_requested();
-        if let Err(e) = self.banner.show(&lines, &buttons) {
+        if let Err(e) = self.banner.show(seq, &lines, &buttons) {
             lock(&self.shared.gate).hide_requested();
             self.out.error("banner_failed", &clean_text(&e))?;
         }
@@ -467,7 +469,7 @@ fn spawn_banner_events(rx: mpsc::Receiver<BannerEvent>, out: Out, shared: Arc<Sh
             let effect = lock(&shared.gate).on_event(&ev);
             let sent = match effect {
                 Effect::None => Ok(()),
-                Effect::Announce => out.json(&json!({ "t": "banner.shown" })),
+                Effect::Announce(seq) => out.json(&json!({ "t": "banner.shown", "seq": seq })),
                 Effect::Lost => {
                     lock(&shared.injector).release_all();
                     out.json(&json!({ "t": "banner.closed" }))

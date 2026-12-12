@@ -85,16 +85,16 @@ pub struct ButtonSpec {
 /// What the banner reports back. Delivered from any thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BannerEvent {
-    /// The window is on screen and visible.
-    Shown,
+    /// The window is on screen and visible with the text of update `seq` (the number the agent gave in `banner.show`).
+    Shown(u32),
     /// The window was closed or hidden by anything other than `hide()`.
     Closed,
     Button(String),
 }
 
 pub trait Banner: Send {
-    /// Create or update the always-on-top banner. `Shown` follows (also for an update) once it is visible.
-    fn show(&mut self, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String>;
+    /// Create or update the always-on-top banner. `Shown(seq)` follows (also for an update) once it is visible with this text.
+    fn show(&mut self, seq: u32, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String>;
     /// Remove it. No `Closed` event follows a requested hide.
     fn hide(&mut self);
 }

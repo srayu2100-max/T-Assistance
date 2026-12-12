@@ -131,7 +131,7 @@ fn build(mtm: MainThreadMarker, events: Sender<BannerEvent>) -> Live {
     Live { panel, target }
 }
 
-fn update(mtm: MainThreadMarker, events: &Sender<BannerEvent>, lines: Vec<String>, buttons: Vec<ButtonSpec>) {
+fn update(mtm: MainThreadMarker, events: &Sender<BannerEvent>, seq: u32, lines: Vec<String>, buttons: Vec<ButtonSpec>) {
     LIVE.with(|l| {
         let mut l = l.borrow_mut();
         if l.is_none() {
@@ -164,9 +164,10 @@ fn update(mtm: MainThreadMarker, events: &Sender<BannerEvent>, lines: Vec<String
             x += w + 8.0;
         }
         live.panel.orderFrontRegardless();
-        // Visible means on screen and not occluded; anything else is not a banner the employee can see.
+        // `Shown(seq)` is sent from here, on the main thread, after the labels above have been replaced: the agent
+        // treats the echoed number as proof that this text is on screen. Visible means on screen and not occluded; anything else is not a banner the employee can see.
         if live.panel.isVisible() {
-            let _ = events.send(BannerEvent::Shown);
+            let _ = events.send(BannerEvent::Shown(seq));
         } else {
             let _ = events.send(BannerEvent::Closed);
         }
@@ -195,9 +196,9 @@ impl PanelBanner {
 }
 
 impl Banner for PanelBanner {
-    fn show(&mut self, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
+    fn show(&mut self, seq: u32, lines: &[String], buttons: &[ButtonSpec]) -> Result<(), String> {
         let (events, lines, buttons) = (self.events.clone(), lines.to_vec(), buttons.to_vec());
-        on_main(move |mtm| update(mtm, &events.clone(), lines, buttons));
+        on_main(move |mtm| update(mtm, &events.clone(), seq, lines, buttons));
         Ok(())
     }
 

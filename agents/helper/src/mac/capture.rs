@@ -1,6 +1,7 @@
-//! Screen capture with `CGDisplayCreateImage`. It is deprecated in macOS 15 in favour of ScreenCaptureKit, which this
-//! step does not use (see docs/design/v2-m1a-hw-checklist.md); it works through macOS 15 with the Screen Recording
-//! permission, and the permission check below makes a missing grant a clear, recoverable state.
+//! Screen capture on macOS. ScreenCaptureKit (`sck.rs`, macOS 14 and later) is used when it exists; `CGDisplayCreateImage`
+//! (deprecated in macOS 15) is used on older systems and whenever ScreenCaptureKit fails for a reason other than a
+//! missing permission. Both need the Screen Recording permission, and the permission check below makes a missing grant
+//! a clear, recoverable state.
 
 use super::{cg, sck};
 use crate::platform::*;
