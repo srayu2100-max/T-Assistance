@@ -86,6 +86,7 @@ export class ScreenService {
   private starting = false;
   private bannerShown = false;
   private controlStarting = false;
+  private startingPid?: string;
   private bannerUp = false;
   private pendingStopReason?: StopReason;
   private readonly waiters = new Set<Waiter>();
@@ -215,10 +216,15 @@ export class ScreenService {
     const { id } = req;
     const g = this.h.policy.mayPerform(pid, "view");
     if (!g.ok) return this.denied(pid, "view", g.code, id);
-    if (this.stream || this.starting) return this.err(pid, "busy", id, "The screen is already being shown to a technician");
+    if (this.stream || this.starting) {
+      const other = this.stream?.pid ?? this.startingPid;
+      const who = other && other !== pid ? sanitizeForDisplay(this.h.nameOf(other), 80) : "";
+      return this.err(pid, "busy", id, who ? `${who} is viewing this screen` : "This screen is already being shown to you");
+    }
     if (!this.rateOk(pid)) return this.denied(pid, "view", "rate_limited", id);
     this.starting = true;
     this.lastPid = pid;
+    this.startingPid = pid;
     let opId: string | undefined;
     try {
       const e = await this.ensureHelper();
