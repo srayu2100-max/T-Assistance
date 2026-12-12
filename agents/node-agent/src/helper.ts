@@ -181,7 +181,7 @@ export type HelperMessage =
   | { t: "displays"; list: HelperDisplay[] }
   | { t: "capture.started"; display: number; width: number; height: number; fps: number; codec: "jpeg" | "h264" }
   | { t: "capture.stopped"; reason: string }
-  | { t: "banner.shown" }
+  | { t: "banner.shown"; seq?: number }
   | { t: "banner.closed" }
   | { t: "banner.button"; name: "stop" | "stop_control" | "end" | "chat" }
   | { t: "consent.result"; granted: string[] | null }
@@ -230,6 +230,8 @@ export function parseHelperMessage(v: unknown): HelperMessage {
       if (!isStr(v.reason, 64)) return bad("bad reason");
       return { t: "capture.stopped", reason: v.reason };
     case "banner.shown":
+      // The helper echoes the number of the `banner.show` that is now on screen (review L6).
+      return typeof v.seq === "number" && Number.isInteger(v.seq) && v.seq >= 0 && v.seq <= 0xffffffff ? { t: "banner.shown", seq: v.seq } : { t: "banner.shown" };
     case "banner.closed":
       return { t: v.t };
     case "banner.button":

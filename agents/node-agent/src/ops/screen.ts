@@ -88,6 +88,8 @@ export class ScreenService {
   private controlStarting = false;
   private startingPid?: string;
   private bannerUp = false;
+  /** Number of the last `banner.show` sent; the helper echoes it in `banner.shown`. */
+  private bannerSeq = 0;
   private pendingStopReason?: StopReason;
   private readonly waiters = new Set<Waiter>();
   private readonly starts = new Map<string, number[]>();
@@ -326,8 +328,11 @@ export class ScreenService {
     const buttons = [{ name: "stop", label: "Stop" }, ...(mode === "controlling" ? [{ name: "stop_control", label: "Stop control" }] : []), { name: "chat", label: "Chat with IT" }];
     // A banner that is already up stays confirmed while its text is replaced; a new one is not until the helper says so.
     if (!this.bannerUp) this.bannerShown = false;
-    const wait = this.expect((m) => m.t === "banner.shown", this.h.bannerConfirmTimeoutMs ?? LIMITS.bannerConfirmTimeoutMs);
-    if (!this.toHelper({ t: "banner.show", lines, buttons })) return false;
+    // Every update has its own number and only the helper's echo of that number confirms it: an older update that is
+    // answered late must not stand in for this one (review L6).
+    const seq = ++this.bannerSeq;
+    const wait = this.expect((m) => m.t === "banner.shown" && m.seq === seq, this.h.bannerConfirmTimeoutMs ?? LIMITS.bannerConfirmTimeoutMs);
+    if (!this.toHelper({ t: "banner.show", seq, lines, buttons })) return false;
     const r = await wait;
     if (typeof r === "string") return false;
     this.bannerUp = true;
@@ -393,7 +398,9 @@ export class ScreenService {
     if (!told || !g3.ok || this.stream?.pid !== pid || this.control) {
       const code = !told ? "helper_unavailable" : g3.ok ? "busy" : g3.code;
       this.h.opResult(opId, "failed", { errorCode: code });
-      if (!told && this.stream?.pid === pid) void this.showBanner(pid, "viewing");
+      // Whatever the reason, the banner may already say "controlling" (it can have been confirmed before control was
+      // refused): put "viewing" back whenever the view is still ours and control did not start (review L7).
+      if (this.stream?.pid === pid && !this.control) void this.showBanner(pid, "viewing");
       return this.denied(pid, "control", code as ErrorCode, id);
     }
     const gate = new InputGate({ send: (ev) => this.toHelper({ t: "input", event: ev as InputEvent }) });

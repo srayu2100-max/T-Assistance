@@ -186,6 +186,38 @@ describe("screen and input end to end (fake helper)", () => {
     await until(() => s.fake.lines("input ").length === 1, 3000, "key");
   });
 
+  it("(L6) a late confirmation of the earlier \"viewing\" update does not satisfy the \"controlling\" update", async () => {
+    // Updates: 1 viewing, 2 controlling, 3 viewing (Stop control; confirmed after 700 ms), 4 controlling (confirmed after 1200 ms).
+    const s = await screenRig({ FAKE_HELPER_BANNER_DELAYS: "0,0,700,1200" }, { agent: { bannerConfirmTimeoutMs: 4000 } });
+    await s.rig.client.startScreen();
+    await s.rig.client.startControl();
+    s.rig.client.stopControl();
+    const second = s.rig.client.startControl();
+    // Both "viewing" (3) and "controlling" (4) are with the helper; after the viewing confirmation has arrived, control must still not be up.
+    await until(() => s.fake.lines("banner ").length === 4, 3000, "fourth banner update");
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(s.rig.client.sendInput({ kind: "key", code: "KeyB", down: true })).toBe(false);
+    expect(s.fake.lines("input ")).toHaveLength(0);
+    await second;
+    expect(s.fake.lines("banner ").at(-1)).toContain("controlling");
+    expect(s.fake.lines("input ")).toHaveLength(0);
+    s.rig.client.sendInput({ kind: "key", code: "KeyB", down: true });
+    await until(() => s.fake.lines("input ").length === 1, 3000, "key");
+  });
+
+  it("(L7) control refused after the \"controlling\" banner was confirmed puts the \"viewing\" banner back", async () => {
+    const s = await screenRig({ FAKE_HELPER_BANNER_DELAYS: "0,600" });
+    await s.rig.client.startScreen();
+    const started = s.rig.client.startControl().catch((x) => x as AgentError);
+    await until(() => s.fake.lines("banner ").length === 2, 3000, "controlling banner sent");
+    s.fake.press("stop_control"); // the employee withdraws control while the banner is being confirmed
+    const e = await started;
+    expect(e).toBeInstanceOf(AgentError);
+    await until(() => s.fake.lines("banner ").length === 3, 3000, "banner restored");
+    expect(s.fake.lines("banner ").at(-1)).toContain("viewing");
+    expect(s.fake.lines("input ")).toHaveLength(0);
+  });
+
   it("(d2) control end releases keys that are still down", async () => {
     const s = await screenRig();
     await s.rig.client.startScreen();

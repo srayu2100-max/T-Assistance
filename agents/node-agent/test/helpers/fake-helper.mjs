@@ -62,6 +62,7 @@ if (process.argv[2] === "job") {
   if (mode === "crashstart") process.exit(4);
   let buf = Buffer.alloc(0);
   let hellos = 0;
+  let bannerUpdates = 0;
   process.stdin.on("end", () => {
     log("stdin-closed");
     process.exit(0);
@@ -99,10 +100,13 @@ if (process.argv[2] === "job") {
     if (msg.t === "displays") out(json({ t: "displays", list: [{ id: 0, name: "Fake display", width: 64, height: 64, primary: true }] }));
     else if (msg.t === "banner.show") {
       // FAKE_HELPER_BANNER_DELAY_MS delays the confirmation of every banner update after the first one.
-      const delay = bannerUp ? Number(process.env.FAKE_HELPER_BANNER_DELAY_MS ?? 0) : 0;
+      // FAKE_HELPER_BANNER_DELAYS ("0,0,600,1000") gives the delay of the Nth update (1-based; missing = the rule above).
+      const perUpdate = (process.env.FAKE_HELPER_BANNER_DELAYS ?? "").split(",").filter(Boolean);
+      bannerUpdates++;
+      const delay = perUpdate.length >= bannerUpdates ? Number(perUpdate[bannerUpdates - 1]) : bannerUp ? Number(process.env.FAKE_HELPER_BANNER_DELAY_MS ?? 0) : 0;
       bannerUp = true;
       log(`banner ${JSON.stringify(msg.lines)}`);
-      if (mode !== "nobanner") setTimeout(() => out(json({ t: "banner.shown" })), delay);
+      if (mode !== "nobanner") setTimeout(() => out(json({ t: "banner.shown", ...(typeof msg.seq === "number" ? { seq: msg.seq } : {}) })), delay);
     } else if (msg.t === "banner.hide") {
       bannerUp = false;
       stopCapture("requested");
