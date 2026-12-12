@@ -144,10 +144,11 @@ struct Opts {
     screen: PermState,
     capture_error: Option<CaptureError>,
     secure: Option<(u32, u32)>,
+    h264: bool,
 }
 impl Default for Opts {
     fn default() -> Self {
-        Opts { confirm_banner: true, moving: true, screen: PermState::Granted, capture_error: None, secure: None }
+        Opts { confirm_banner: true, moving: true, screen: PermState::Granted, capture_error: None, secure: None, h264: false }
     }
 }
 
@@ -182,6 +183,7 @@ impl Rig {
             run(&mut reader, o_out, move |helper_tx| {
                 *e2.lock().unwrap() = Some(helper_tx.clone());
                 Platform {
+                    h264: if o.h264 { crate::encode::test_h264_provider() } else { None },
                     name: "linux",
                     capture: Box::new(FakeCapture { probe: p2.clone(), moving: o.moving, fail: o.capture_error, secure: o.secure }),
                     injector: Box::new(FakeInjector(p2.clone())),
@@ -570,4 +572,49 @@ fn the_secure_desktop_pauses_frames_and_resumes_with_a_keyframe() {
     let (out, _) = r.finish();
     let states: Vec<bool> = out.json().iter().filter(|m| m["t"] == "secure_desktop").map(|m| m["active"].as_bool().unwrap()).collect();
     assert_eq!(states, vec![true, false], "each change is reported once");
+}
+
+#[test]
+fn h264_is_offered_and_streamed_when_the_library_is_there_and_jpeg_otherwise() {
+    let r = Rig::start(Opts { h264: true, ..Opts::default() });
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.start_capture(30);
+    wait("6 frames", || r.out.videos().len() >= 6);
+    r.send(json!({"t":"capture.keyframe"}));
+    r.send(json!({"t":"capture.stop"}));
+    wait("capture.stopped", || r.has("capture.stopped"));
+    let (out, _) = r.finish();
+    let m = out.json();
+    assert_eq!(m[0]["encoders"], json!(["h264", "jpeg"]));
+    let started = m.iter().find(|m| m["t"] == "capture.started").unwrap();
+    assert_eq!((started["width"].as_u64(), started["height"].as_u64(), started["codec"].as_str()), (Some(320), Some(200), Some("h264")));
+    let videos = out.videos();
+    let (h0, d0) = &videos[0];
+    assert_eq!((h0.codec, h0.flags, h0.width, h0.height), (crate::proto::CODEC_H264, FLAG_KEYFRAME, 320, 200));
+    assert_eq!(&d0[..4], &[0, 0, 0, 1]);
+    // the first access unit decodes to the announced size
+    let mut dec = openh264::decoder::Decoder::new().unwrap();
+    let pic = dec.decode(d0).unwrap().expect("a picture");
+    use openh264::formats::YUVSource;
+    assert_eq!(pic.dimensions(), (320, 200));
+    // every unit is Annex B, flagged as a keyframe exactly when it holds an IDR slice
+    for (h, d) in &videos {
+        assert_eq!(h.codec, crate::proto::CODEC_H264);
+        let idr = d.windows(5).any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 0x1f == 5);
+        assert_eq!(h.flags & FLAG_KEYFRAME != 0, idr);
+    }
+}
+
+#[test]
+fn h264_not_available_falls_back_to_jpeg_when_the_console_accepts_it() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.show_banner();
+    wait("banner.shown", || r.has("banner.shown"));
+    r.start_capture(30);
+    wait("capture.started", || r.has("capture.started"));
+    let (out, _) = r.finish();
+    assert_eq!(out.json().iter().find(|m| m["t"] == "capture.started").unwrap()["codec"], "jpeg");
 }

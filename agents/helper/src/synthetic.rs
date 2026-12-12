@@ -101,6 +101,7 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         banner: Box::new(AlwaysVisibleBanner { events }),
         perms: Box::new(GrantedPerms),
         encoders: vec!["jpeg"],
+        h264: crate::encode::h264_provider(),
         features: vec!["screen", "input", "banner", "permissions", "synthetic"],
     }
 }

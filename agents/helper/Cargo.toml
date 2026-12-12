@@ -16,6 +16,14 @@ serde_json = "1"
 # for the JPEG fallback; see docs/design/v2-m1a-hw-checklist.md for why this build uses a crate).
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 
+# H.264 through Cisco's OpenH264 (BSD). The library is loaded at run time from Cisco's own binary, which carries Cisco's
+# patent licence (a binary built from source does not); without it the helper falls back to JPEG. Tests build the
+# source copy (dev-dependency feature) because they need an encoder and ship no binary.
+openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
+
+[dev-dependencies]
+openh264 = { version = "0.9", default-features = false, features = ["libloading", "source"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",

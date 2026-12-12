@@ -47,6 +47,7 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         banner: Box::new(banner::PanelBanner::new(events)),
         perms: Box::new(MacPerms),
         encoders: vec!["jpeg"],
+        h264: crate::encode::h264_provider(),
         features: vec!["screen", "input", "banner", "permissions", "coregraphics"],
     }
 }

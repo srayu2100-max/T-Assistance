@@ -153,6 +153,8 @@ pub struct Platform {
     pub banner: Box<dyn Banner>,
     pub perms: Box<dyn Perms>,
     pub encoders: Vec<&'static str>,
+    /// Where H.264 comes from, if anywhere; the desk advertises `h264` only when it loads.
+    pub h264: Option<crate::encode::H264Provider>,
     pub features: Vec<&'static str>,
 }
 

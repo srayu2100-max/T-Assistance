@@ -9,7 +9,7 @@
 use crate::banner::{self, Effect, Gate};
 use crate::encode;
 use crate::platform::*;
-use crate::proto::{self, Frame, ProtoError, VideoHeader, CODEC_JPEG, FLAG_KEYFRAME, VIDEO_HEADER_BYTES};
+use crate::proto::{self, Frame, ProtoError, VideoHeader, CODEC_H264, CODEC_JPEG, FLAG_KEYFRAME, VIDEO_HEADER_BYTES};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -23,8 +23,21 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Messages the agent may send (design 3.6). Anything else is an `error`.
 const KNOWN: &[&str] = &[
-    "hello", "displays", "capture.start", "capture.stop", "capture.keyframe", "capture.rate", "input", "banner.show",
-    "banner.hide", "consent.ask", "sas.ask", "permission.check", "permission.request", "presence", "tray.enable",
+    "hello",
+    "displays",
+    "capture.start",
+    "capture.stop",
+    "capture.keyframe",
+    "capture.rate",
+    "input",
+    "banner.show",
+    "banner.hide",
+    "consent.ask",
+    "sas.ask",
+    "permission.check",
+    "permission.request",
+    "presence",
+    "tray.enable",
 ];
 
 const MIN_FPS: u32 = 1;
@@ -34,6 +47,7 @@ const MAX_WIDTH: u32 = 3840;
 const JPEG_QUALITY: u8 = 62;
 /// An unchanged screen is still sent this often, so a viewer that joined late or lost a frame recovers.
 const HEARTBEAT: Duration = Duration::from_secs(2);
+const H264_KEY_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_BANNER_LINES: usize = 6;
 const MAX_BANNER_BUTTONS: usize = 3;
 const MAX_TEXT_CHARS: usize = 200;
@@ -78,6 +92,7 @@ struct Desk {
     out: Out,
     name: &'static str,
     encoders: Vec<&'static str>,
+    h264: Option<encode::H264Provider>,
     features: Vec<&'static str>,
     shared: Arc<Shared>,
     banner: Box<dyn Banner>,
@@ -96,6 +111,16 @@ fn clean_text(s: &str) -> String {
 }
 
 impl Desk {
+    /// What this helper can encode: H.264 first when its library loads, then what the platform offers.
+    fn encoders(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.h264.is_some_and(|f| f().is_some()) {
+            v.push("h264");
+        }
+        v.extend(self.encoders.iter().copied());
+        v
+    }
+
     fn handle(&mut self, msg: &Value) -> Result<bool, ProtoError> {
         let t = match str_field(msg, "t") {
             Some(t) => t,
@@ -117,7 +142,7 @@ impl Desk {
                 }
                 self.out.json(&json!({
                     "t": "hello", "version": PROTOCOL_VERSION, "platform": self.name,
-                    "encoders": self.encoders, "features": self.features
+                    "encoders": self.encoders(), "features": self.features
                 }))?;
             }
             "displays" => self.displays()?,
@@ -164,10 +189,8 @@ impl Desk {
     fn displays(&mut self) -> Result<(), ProtoError> {
         match lock(&self.shared.capture).displays() {
             Ok(list) => {
-                let list: Vec<Value> = list
-                    .iter()
-                    .map(|d| json!({ "id": d.id, "name": clean_text(&d.name), "x": d.x, "y": d.y, "width": d.width, "height": d.height, "primary": d.primary }))
-                    .collect();
+                let list: Vec<Value> =
+                    list.iter().map(|d| json!({ "id": d.id, "name": clean_text(&d.name), "x": d.x, "y": d.y, "width": d.width, "height": d.height, "primary": d.primary })).collect();
                 self.out.json(&json!({ "t": "displays", "list": list }))
             }
             Err(CaptureError::Permission) => self.out.error("permission", "screen recording is not allowed for this app"),
@@ -175,13 +198,8 @@ impl Desk {
         }
     }
 
-
     fn banner_show(&mut self, msg: &Value) -> Result<(), ProtoError> {
-        let lines: Vec<String> = msg
-            .get("lines")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(clean_text).take(MAX_BANNER_LINES).collect())
-            .unwrap_or_default();
+        let lines: Vec<String> = msg.get("lines").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(clean_text).take(MAX_BANNER_LINES).collect()).unwrap_or_default();
         let mut buttons = Vec::new();
         for b in msg.get("buttons").and_then(Value::as_array).into_iter().flatten().take(MAX_BANNER_BUTTONS) {
             match (str_field(b, "name"), str_field(b, "label")) {
@@ -214,8 +232,8 @@ impl Desk {
         let (Some(display_id), Some(fps), Some(max_width)) = (display_id, fps, max_width) else {
             return self.out.error("bad_message", "capture.start needs display, fps and maxWidth");
         };
-        if !codecs.contains(&"jpeg") {
-            return self.out.error("no_codec", "this helper can only encode JPEG");
+        if !codecs.contains(&"jpeg") && !codecs.contains(&"h264") {
+            return self.out.error("no_codec", "this helper can encode H.264 and JPEG only");
         }
         if self.perms.check(PermKind::ScreenRecording) != PermState::Granted {
             self.out.json(&json!({ "t": "permission", "kind": "screen_recording", "state": "denied" }))?;
@@ -229,13 +247,26 @@ impl Desk {
         let Some(display) = display else {
             return self.out.error("no_display", "that screen does not exist");
         };
-        let (w, h) = encode::target_size(display.width, display.height, max_width);
-        self.out.json(&json!({ "t": "capture.started", "display": display.id, "width": w, "height": h, "fps": fps, "codec": "jpeg" }))?;
+        // H.264 when it was asked for and an encoder opens at this size; JPEG, the fallback, when the console accepts it.
+        let (mut w, mut h) = encode::target_size(display.width, display.height, max_width);
+        let mut h264 = None;
+        if codecs.contains(&"h264") {
+            let (ew, eh) = encode::even(w, h);
+            let probe = self.h264.and_then(|f| f()).and_then(|api| encode::H264::open(api, ew, eh, fps).ok());
+            if probe.is_some() {
+                h264 = self.h264;
+                (w, h) = (ew, eh);
+            } else if !codecs.contains(&"jpeg") {
+                return self.out.error("no_codec", "H.264 is not available here and the console did not accept JPEG");
+            }
+        }
+        let codec_name = if h264.is_some() { "h264" } else { "jpeg" };
+        self.out.json(&json!({ "t": "capture.started", "display": display.id, "width": w, "height": h, "fps": fps, "codec": codec_name }))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let fps_a = Arc::new(AtomicU32::new(fps));
         let key = Arc::new(AtomicBool::new(true));
-        let job = CaptureJob { out: self.out.clone(), shared: self.shared.clone(), display: display.clone(), max_width, stop: stop.clone(), fps: fps_a.clone(), keyframe: key.clone() };
+        let job = CaptureJob { out: self.out.clone(), shared: self.shared.clone(), display: display.clone(), max_width, h264, stop: stop.clone(), fps: fps_a.clone(), keyframe: key.clone() };
         let thread = thread::Builder::new().name("capture".into()).spawn(move || job.run()).map_err(ProtoError::Io)?;
         self.running = Some(Capturing { stop, fps: fps_a, keyframe: key, thread, display });
         Ok(())
@@ -301,6 +332,7 @@ struct CaptureJob {
     shared: Arc<Shared>,
     display: DisplayInfo,
     max_width: u32,
+    h264: Option<encode::H264Provider>,
     stop: Arc<AtomicBool>,
     fps: Arc<AtomicU32>,
     keyframe: Arc<AtomicBool>,
@@ -320,6 +352,8 @@ impl CaptureJob {
         let mut last_sent = Instant::now() - HEARTBEAT;
         let mut failures = 0u32;
         let mut secure = false;
+        let mut enc: Option<encode::H264> = None;
+        let mut last_key = Instant::now();
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return "requested";
@@ -337,44 +371,67 @@ impl CaptureJob {
                         let _ = self.out.json(&json!({ "t": "secure_desktop", "active": false }));
                         self.keyframe.store(true, Ordering::SeqCst);
                     }
-                    let (w, h) = encode::target_size(frame.width, frame.height, self.max_width);
+                    let (mut w, mut h) = encode::target_size(frame.width, frame.height, self.max_width);
+                    if self.h264.is_some() {
+                        (w, h) = encode::even(w, h);
+                    }
                     let frame = encode::scale(&frame, w, h);
                     let fp = encode::fingerprint(&frame);
-                    let forced = self.keyframe.swap(false, Ordering::SeqCst);
+                    let mut forced = self.keyframe.swap(false, Ordering::SeqCst);
                     if forced || last_fp != Some(fp) || last_sent.elapsed() >= HEARTBEAT {
-                        let Ok(jpeg) = encode::jpeg(&frame, JPEG_QUALITY) else { return "error" };
-                        if jpeg.len() > proto::SCREEN_MAX_FRAME_BYTES {
-                            // Cannot happen for the sizes allowed above; refuse rather than split a frame the agent will drop.
-                            return "error";
-                        }
-                        let header = VideoHeader {
-                            codec: CODEC_JPEG,
-                            flags: FLAG_KEYFRAME,
-                            display: self.display.id,
-                            width: w as u16,
-                            height: h as u16,
-                            seq,
-                            ts: start.elapsed().as_millis() as u32,
+                        let (codec, flags, data) = if let Some(provider) = self.h264 {
+                            // A new size (the display changed) needs a new encoder and starts with a keyframe.
+                            if enc.as_ref().map(|e| e.size()) != Some((w, h)) {
+                                enc = provider().and_then(|api| encode::H264::open(api, w, h, self.fps.load(Ordering::SeqCst).clamp(MIN_FPS, MAX_FPS)).ok());
+                                forced = true;
+                            }
+                            // An unchanged screen is refreshed every few seconds with a keyframe, so a lost one heals.
+                            let periodic = last_key.elapsed() >= H264_KEY_INTERVAL;
+                            let Some(e) = enc.as_mut() else {
+                                return "error";
+                            };
+                            let Ok((au, key)) = e.encode(&frame, forced || periodic) else {
+                                return "error";
+                            };
+                            if key {
+                                last_key = Instant::now();
+                            }
+                            (CODEC_H264, if key { FLAG_KEYFRAME } else { 0 }, au)
+                        } else {
+                            let Ok(jpeg) = encode::jpeg(&frame, JPEG_QUALITY) else {
+                                return "error";
+                            };
+                            (CODEC_JPEG, FLAG_KEYFRAME, jpeg)
                         };
-                        let mut payload = Vec::with_capacity(VIDEO_HEADER_BYTES + jpeg.len());
-                        payload.extend_from_slice(&header.to_bytes());
-                        payload.extend_from_slice(&jpeg);
-                        // Hold the gate while writing: a frame is never written after the banner was lost.
-                        let gate = lock(&self.shared.gate);
-                        if !gate.may_stream() {
-                            return "banner";
+                        if data.is_empty() {
+                            // The rate control skipped this frame: nothing to send, and the next tick tries again.
+                            last_fp = Some(fp);
+                        } else {
+                            if data.len() > proto::SCREEN_MAX_FRAME_BYTES {
+                                // Cannot happen for the sizes allowed above; refuse rather than split a frame the agent will drop.
+                                return "error";
+                            }
+                            let header = VideoHeader { codec, flags, display: self.display.id, width: w as u16, height: h as u16, seq, ts: start.elapsed().as_millis() as u32 };
+                            let mut payload = Vec::with_capacity(VIDEO_HEADER_BYTES + data.len());
+                            payload.extend_from_slice(&header.to_bytes());
+                            payload.extend_from_slice(&data);
+                            // Hold the gate while writing: a frame is never written after the banner was lost.
+                            let gate = lock(&self.shared.gate);
+                            if !gate.may_stream() {
+                                return "banner";
+                            }
+                            let sent = {
+                                let mut w = lock(&self.out.w);
+                                proto::write_frame(&mut *w, proto::KIND_VIDEO, &payload)
+                            };
+                            drop(gate);
+                            if sent.is_err() {
+                                return "error";
+                            }
+                            seq = seq.wrapping_add(1);
+                            last_fp = Some(fp);
+                            last_sent = Instant::now();
                         }
-                        let sent = {
-                            let mut w = lock(&self.out.w);
-                            proto::write_frame(&mut *w, proto::KIND_VIDEO, &payload)
-                        };
-                        drop(gate);
-                        if sent.is_err() {
-                            return "error";
-                        }
-                        seq = seq.wrapping_add(1);
-                        last_fp = Some(fp);
-                        last_sent = Instant::now();
                     }
                 }
                 Err(CaptureError::SecureDesktop) => {
@@ -440,7 +497,7 @@ where
     let out = Out { w: Arc::new(Mutex::new(Box::new(w))) };
     let shared = Arc::new(Shared { gate: Mutex::new(Gate::default()), capture: Mutex::new(p.capture), injector: Mutex::new(p.injector) });
     spawn_banner_events(rx, out.clone(), shared.clone());
-    let mut desk = Desk { out, name: p.name, encoders: p.encoders, features: p.features, shared, banner: p.banner, perms: p.perms, running: None, last_input_error: None };
+    let mut desk = Desk { out, name: p.name, encoders: p.encoders, h264: p.h264, features: p.features, shared, banner: p.banner, perms: p.perms, running: None, last_input_error: None };
     let result = pump(r, &mut desk);
     // The screen is not captured, no key stays pressed and no banner is left behind, whatever ended the loop.
     desk.capture_stop();
