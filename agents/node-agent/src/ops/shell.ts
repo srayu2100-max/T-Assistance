@@ -223,6 +223,8 @@ export class ShellRunner {
         detached: posix,
         windowsHide: true,
         windowsVerbatimArguments: verbatim,
+        // In verbatim mode libuv copies argv[0] unquoted too, so a helper under "C:\\Program Files\\..." must be quoted here.
+        ...(posix ? {} : { argv0: quoteWindowsArg(file) }),
         shell: false,
       });
     } catch (err) {
