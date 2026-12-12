@@ -106,6 +106,9 @@ function randomId(): string {
  * The technician side of the ctl protocol (design 3 and 6.7). Runs in browsers and, with
  * `node-datachannel/polyfill` injected, in Node tests. It always creates the offer.
  */
+/** Returned by every on* method: call it to stop receiving that event. */
+export type Unsubscribe = () => void;
+
 export class AgentClient {
   private pc?: RTCPeerConnection;
   private ctl?: RTCDataChannel;
@@ -129,38 +132,44 @@ export class AgentClient {
   sas: string | null = null;
   private sasWaiters: Array<(s: string) => void> = [];
 
-  private capsHandlers: Array<(effective: Capability[], sasConfirmed: boolean) => void> = [];
-  private chatHandlers: Array<(text: string) => void> = [];
-  private closeHandlers: Array<() => void> = [];
-  private errorHandlers: Array<(e: AgentError, ctx: { id?: string; transferId?: string }) => void> = [];
-  private sasHandlers: Array<(sas: string) => void> = [];
-  private trackHandlers: Array<(stream: MediaStream) => void> = [];
+  private capsHandlers = new Set<(effective: Capability[], sasConfirmed: boolean) => void>();
+  private chatHandlers = new Set<(text: string) => void>();
+  private closeHandlers = new Set<() => void>();
+  private errorHandlers = new Set<(e: AgentError, ctx: { id?: string; transferId?: string }) => void>();
+  private sasHandlers = new Set<(sas: string) => void>();
+  private trackHandlers = new Set<(stream: MediaStream) => void>();
 
   constructor(private readonly opts: AgentClientOptions) {
     this.newId = opts.newId ?? randomId;
   }
 
   // ------------------------------------------------------------- events
-  onCaps(cb: (effective: Capability[], sasConfirmed: boolean) => void): void {
-    this.capsHandlers.push(cb);
+  onCaps(cb: (effective: Capability[], sasConfirmed: boolean) => void): Unsubscribe {
+    this.capsHandlers.add(cb);
+    return () => void this.capsHandlers.delete(cb);
   }
-  onChat(cb: (text: string) => void): void {
-    this.chatHandlers.push(cb);
+  onChat(cb: (text: string) => void): Unsubscribe {
+    this.chatHandlers.add(cb);
+    return () => void this.chatHandlers.delete(cb);
   }
-  onClose(cb: () => void): void {
-    this.closeHandlers.push(cb);
+  onClose(cb: () => void): Unsubscribe {
+    this.closeHandlers.add(cb);
+    return () => void this.closeHandlers.delete(cb);
   }
   /** Errors that no pending request claimed (for example a denied chat message). */
-  onError(cb: (e: AgentError, ctx: { id?: string; transferId?: string }) => void): void {
-    this.errorHandlers.push(cb);
+  onError(cb: (e: AgentError, ctx: { id?: string; transferId?: string }) => void): Unsubscribe {
+    this.errorHandlers.add(cb);
+    return () => void this.errorHandlers.delete(cb);
   }
   /** The remote screen (web endpoints, after the employee approved sharing). */
-  onTrack(cb: (stream: MediaStream) => void): void {
-    this.trackHandlers.push(cb);
+  onTrack(cb: (stream: MediaStream) => void): Unsubscribe {
+    this.trackHandlers.add(cb);
+    return () => void this.trackHandlers.delete(cb);
   }
-  onSas(cb: (sas: string) => void): void {
-    this.sasHandlers.push(cb);
+  onSas(cb: (sas: string) => void): Unsubscribe {
+    this.sasHandlers.add(cb);
     if (this.sas) cb(this.sas);
+    return () => void this.sasHandlers.delete(cb);
   }
   waitForSas(timeoutMs = 20_000): Promise<string> {
     if (this.sas) return Promise.resolve(this.sas);

@@ -19,24 +19,64 @@ export interface LiveState {
   screen?: MediaStream;
 }
 
+/** The part of WebSocket this class uses (so tests can inject a fake). */
+export interface SocketLike {
+  readyState: number;
+  onopen: ((e: unknown) => void) | null;
+  onmessage: ((e: { data: unknown }) => void) | null;
+  onclose: ((e: { code: number }) => void) | null;
+  send(data: string): void;
+  close(code?: number): void;
+}
+
+export interface LiveDeps {
+  rtc: PeerConnectionCtor;
+  fetchTicket(sessionId: string): Promise<{ ticket: string }>;
+  openSocket(): SocketLike;
+  fetchIceServers(sessionId: string): Promise<{ iceServers: unknown[] }>;
+}
+
+const WS_OPEN = 1;
+
+function defaultDeps(): LiveDeps {
+  return {
+    rtc: (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection as PeerConnectionCtor,
+    fetchTicket: (id) => api.wsTicket(id),
+    openSocket: () => new WebSocket(signalUrlFor(window.location)) as unknown as SocketLike,
+    fetchIceServers: (id) => api.iceServers(id).catch(() => ({ iceServers: [] as RTCIceServer[] })),
+  };
+}
+
+export const initialLiveState: LiveState = { signaling: "connecting", peer: "none", sas: null, effective: [], agentSasConfirmed: false };
+
 /**
  * One technician's live connection to a session: signaling WebSocket (ticket + hello),
  * session snapshots, and the WebRTC peer carried by AgentClient. The UI subscribes to
  * state; everything the user may do is still enforced by the server and the agent.
  */
 export class LiveConnection {
-  state: LiveState = { signaling: "connecting", peer: "none", sas: null, effective: [], agentSasConfirmed: false };
+  state: LiveState = initialLiveState;
   client?: AgentClient;
-  private ws?: WebSocket;
+  private ws?: SocketLike;
   private listeners = new Set<() => void>();
   private stopped = false;
   private retries = 0;
   private peerStarting = false;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * Bumped by every start() and close(). A connection attempt keeps the number it started with and gives
+   * up (closing any socket it opened) as soon as the number has moved on, so overlapping or abandoned
+   * attempts (React StrictMode mounts effects twice) can never answer each other's challenge.
+   */
+  private generation = 0;
+  private readonly deps: LiveDeps;
 
   constructor(
     readonly sessionId: string,
-    private readonly rtc: PeerConnectionCtor = RTCPeerConnection as unknown as PeerConnectionCtor,
-  ) {}
+    deps: Partial<LiveDeps> = {},
+  ) {
+    this.deps = { ...defaultDeps(), ...deps };
+  }
 
   subscribe = (cb: () => void): (() => void) => {
     this.listeners.add(cb);
@@ -57,54 +97,82 @@ export class LiveConnection {
   }
 
   async start(): Promise<void> {
-    await this.connectSignal();
+    this.stopped = false;
+    const generation = ++this.generation;
+    clearTimeout(this.retryTimer);
+    this.dropSocket();
+    await this.connectSignal(generation);
   }
 
-  private async connectSignal(): Promise<void> {
-    try {
-      const { ticket } = await api.wsTicket(this.sessionId);
-      const ws = new WebSocket(signalUrlFor(window.location));
-      this.ws = ws;
-      ws.onmessage = (e) => {
-        if (typeof e.data !== "string") return;
-        const json = parseJsonText(e.data, LIMITS.wsMaxPayloadBytes);
-        const msg = json.ok ? parseServerToClient(json.value) : null;
-        if (msg?.ok) void this.onMessage(msg.value);
-      };
-      ws.onclose = (e) => {
-        if (this.ws !== ws || this.stopped) return;
-        if (e.code === 4410) return this.set({ signaling: "ended" });
-        if (e.code === 4403 || e.code === 4401) return this.set({ signaling: "lost", error: "The server refused this connection. Sign in again." });
-        this.set({ signaling: "lost" });
-        this.scheduleRetry();
-      };
-      ws.onopen = () => undefined;
-      // hello is sent in answer to the server's challenge
-      this.pendingTicket = ticket;
-    } catch (err) {
-      this.set({ signaling: "lost", error: err instanceof Error ? err.message : "Cannot reach the server" });
-      this.scheduleRetry();
+  private dropSocket(): void {
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = null;
+      ws.close(1000);
     }
   }
-  private pendingTicket = "";
+
+  private async connectSignal(generation: number): Promise<void> {
+    let ticket: string;
+    try {
+      ({ ticket } = await this.deps.fetchTicket(this.sessionId));
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.set({ signaling: "lost", error: err instanceof Error ? err.message : "Cannot reach the server" });
+      this.scheduleRetry();
+      return;
+    }
+    // Superseded or closed while the ticket was in flight: the ticket is simply left to expire.
+    if (generation !== this.generation) return;
+    const ws = this.deps.openSocket();
+    this.ws = ws;
+    let answered = false;
+    ws.onopen = () => {
+      if (generation !== this.generation) ws.close(1000);
+    };
+    ws.onmessage = (e) => {
+      if (generation !== this.generation || typeof e.data !== "string") return;
+      const json = parseJsonText(e.data, LIMITS.wsMaxPayloadBytes);
+      const msg = json.ok ? parseServerToClient(json.value) : null;
+      if (!msg?.ok) return;
+      if (msg.value.type === "challenge") {
+        // The ticket belongs to this socket and is answered on it, never through this.ws.
+        if (!answered && ws.readyState === WS_OPEN) {
+          answered = true;
+          ws.send(JSON.stringify({ type: "hello", as: "technician", sessionId: this.sessionId, ticket } satisfies ClientToServer));
+        }
+        return;
+      }
+      void this.onMessage(msg.value);
+    };
+    ws.onclose = (e) => {
+      if (this.ws !== ws || generation !== this.generation || this.stopped) return;
+      if (e.code === 4410) return this.set({ signaling: "ended" });
+      if (e.code === 4403 || e.code === 4401) return this.set({ signaling: "lost", error: "The server refused this connection. Sign in again." });
+      this.set({ signaling: "lost" });
+      this.scheduleRetry();
+    };
+  }
 
   private scheduleRetry(): void {
     if (this.stopped || this.retries >= 5) return;
     const wait = Math.min(1000 * 2 ** this.retries, 15_000);
     this.retries++;
-    setTimeout(() => void this.connectSignal(), wait);
+    const generation = this.generation;
+    this.retryTimer = setTimeout(() => {
+      if (generation === this.generation && !this.stopped) void this.connectSignal(generation);
+    }, wait);
   }
 
   send(msg: ClientToServer): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws?.readyState === WS_OPEN) this.ws.send(JSON.stringify(msg));
   }
 
   private async onMessage(m: ServerToClient): Promise<void> {
     switch (m.type) {
       case "challenge":
-        this.send({ type: "hello", as: "technician", sessionId: this.sessionId, ticket: this.pendingTicket });
-        this.pendingTicket = "";
-        return;
+        return; // answered on its own socket in connectSignal
       case "welcome":
         this.retries = 0;
         this.set({ signaling: "open", participantId: m.you.participantId ?? this.state.participantId, session: m.session, error: undefined });
@@ -159,9 +227,9 @@ export class LiveConnection {
     this.client?.close();
     this.set({ peer: "connecting", sas: null, effective: [], agentSasConfirmed: false, screen: undefined });
     try {
-      const ice = await api.iceServers(this.sessionId).catch(() => ({ iceServers: [] as RTCIceServer[] }));
+      const ice = await this.deps.fetchIceServers(this.sessionId);
       const client = new AgentClient({
-        RTCPeerConnection: this.rtc,
+        RTCPeerConnection: this.deps.rtc,
         iceServers: ice.iceServers as RTCIceServer[],
         sendSignal: (msg) => this.send(msg),
         receiveVideo: this.isWeb(),
@@ -184,8 +252,10 @@ export class LiveConnection {
 
   close(): void {
     this.stopped = true;
+    this.generation++;
+    clearTimeout(this.retryTimer);
     this.client?.close();
-    this.ws?.close(1000);
+    this.dropSocket();
     this.set({ signaling: "ended" });
   }
 }

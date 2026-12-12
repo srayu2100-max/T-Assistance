@@ -64,6 +64,9 @@ test("invite a colleague, transfer ownership, remove", async ({ watched }) => {
     await expect(carol.getByText(/Exit code 0/)).toBeVisible();
     await carol.getByRole("button", { name: "End session" }).click();
     await agent.expect(/Session ended/i, 15_000);
+  } catch (err) {
+    console.log(`--- agent output ---\n${agent.output()}`);
+    throw err;
   } finally {
     agent.stop();
   }

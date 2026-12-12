@@ -508,11 +508,21 @@ export class RequestHandler {
       this.h.opResult(opId, outcome, detail);
       this.h.log.append({ type: "file_sent", participantId: pid, outcome: outcome === "completed" ? "success" : "failure", detail: { path: prepared.resolvedPath, size: prepared.size, outcome } });
       if (code) this.error(pid, code, { id, transferId });
-      try {
-        st.channel?.close();
-      } catch {
-        /* ignore */
-      }
+      const channel = st.channel;
+      const close = () => {
+        try {
+          channel?.close();
+        } catch {
+          /* ignore */
+        }
+      };
+      if (outcome === "completed" && channel) {
+        // Closing right after the last send can discard data the browser has not read yet (found with a real
+        // Chrome). The receiver closes the channel as soon as the file is complete; this is only the backstop.
+        const t = setTimeout(close, 10_000);
+        t.unref();
+        channel.addEventListener("close", () => clearTimeout(t), { once: true });
+      } else close();
     };
     try {
       this.note(`${this.h.nameOf(pid)} is receiving "${prepared.name}" (${prepared.size} bytes) from this computer`);

@@ -13,8 +13,12 @@ export function ChatPanel({ client, state }: { client: AgentClient; state: ToolS
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
   useEffect(() => {
-    client.onChat((t) => setMsgs((m) => [...m, { from: "employee", text: t }]));
-    client.onError((e) => setMsgs((m) => [...m, { from: "system", text: `Not delivered: ${e.code}` }]));
+    const offChat = client.onChat((t) => setMsgs((m) => [...m, { from: "employee", text: t }]));
+    const offError = client.onError((e) => setMsgs((m) => [...m, { from: "system", text: `Not delivered: ${e.code}` }]));
+    return () => {
+      offChat();
+      offError();
+    };
   }, [client]);
   const send = () => {
     const t = text.trim();

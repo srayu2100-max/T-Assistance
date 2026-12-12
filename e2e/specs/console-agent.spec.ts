@@ -17,7 +17,7 @@ test("console and agent: SAS, shell, sysinfo, files, chat, revoke, end", async (
   const pushSource = path.join(process.env.TASSIST_E2E_DATA ?? "/tmp", "e2e-push.bin");
   const payload = Buffer.alloc(300_000, 7);
   writeFileSync(pushSource, payload);
-  writeFileSync(pullFile, "pull me\n", { mode: 0o644 });
+  writeFileSync(pullFile, "pull me please\n".repeat(100), { mode: 0o644 });
   rmSync(pushed, { force: true });
 
   const bob = await watched.signIn("bob");
@@ -88,6 +88,9 @@ test("console and agent: SAS, shell, sysinfo, files, chat, revoke, end", async (
 
     await bob.getByRole("button", { name: "End session" }).click();
     await agent.expect(/ended/i);
+  } catch (err) {
+    console.log(`--- agent output ---\n${agent.output()}`);
+    throw err;
   } finally {
     agent.stop();
     rmSync(pullFile, { force: true });

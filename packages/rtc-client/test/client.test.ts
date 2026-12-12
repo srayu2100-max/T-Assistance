@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LIMITS, computeSasCommitment, newSasNonce, type CtlEvent, type CtlRequest } from "@t-assistance/protocol";
 import { createDtlsIdentity, type DtlsIdentity } from "../../../agents/node-agent/src/dtls.js";
 import { AgentClient, AgentError, type PeerConnectionCtor } from "../src/index.js";
@@ -112,6 +112,24 @@ describe("AgentClient against a stub agent (real loopback WebRTC)", () => {
     expect(current.client.sas).toMatch(/^\d{6}$/);
     expect(current.client.formattedSas()).toMatch(/^\d{3} \d{3}$/);
     expect(current.client.effective).toContain("shell");
+  });
+
+  it("on* handlers return an unsubscribe and are not called afterwards (audit M4)", async () => {
+    current = await pair();
+    const { client, stub } = current;
+    const seen: string[] = [];
+    const off = client.onChat((t) => seen.push(`a:${t}`));
+    client.onChat((t) => seen.push(`b:${t}`));
+    stub.send({ t: "chat", id: "c1", text: "one" });
+    await vi.waitFor(() => expect(seen).toEqual(["a:one", "b:one"]));
+    off();
+    off(); // idempotent
+    stub.send({ t: "chat", id: "c2", text: "two" });
+    await vi.waitFor(() => expect(seen).toEqual(["a:one", "b:one", "b:two"]));
+    for (const sub of [client.onCaps(() => undefined), client.onClose(() => undefined), client.onError(() => undefined), client.onTrack(() => undefined), client.onSas(() => undefined)]) {
+      expect(typeof sub).toBe("function");
+      sub();
+    }
   });
 
   it("sends commit_request first and creates no offer until the commitment arrived", async () => {

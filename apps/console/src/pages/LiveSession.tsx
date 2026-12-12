@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { formatSas, type AuthMe, type Capability } from "@t-assistance/protocol";
 import { api } from "../api";
 import { ChatPanel } from "../components/ChatPanel";
@@ -6,19 +6,26 @@ import { FilesPanel } from "../components/FilesPanel";
 import { Participants } from "../components/Participants";
 import { ShellPanel } from "../components/ShellPanel";
 import { SysinfoPanel } from "../components/SysinfoPanel";
-import { LiveConnection } from "../live";
+import { LiveConnection, initialLiveState } from "../live";
 import { capabilityLabel, toolState } from "../lib/capabilities";
 import { formatCode, statusLabel } from "../lib/format";
+
+const noSubscribe = () => () => undefined;
+const initialSnapshot = () => initialLiveState;
 
 type Tab = "shell" | "sysinfo" | "files" | "chat" | "screen";
 
 export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: string; me: AuthMe; code?: string; onLeave(): void }) {
-  const live = useMemo(() => new LiveConnection(sessionId), [sessionId]);
+  // The connection is created inside the effect: React StrictMode runs effects twice in development, and a
+  // connection that was closed by the first cleanup must not be reused by the second run.
+  const [live, setLive] = useState<LiveConnection | null>(null);
   useEffect(() => {
-    void live.start();
-    return () => live.close();
-  }, [live]);
-  const st = useSyncExternalStore(live.subscribe, live.getSnapshot);
+    const connection = new LiveConnection(sessionId);
+    setLive(connection);
+    void connection.start();
+    return () => connection.close();
+  }, [sessionId]);
+  const st = useSyncExternalStore(live?.subscribe ?? noSubscribe, live?.getSnapshot ?? initialSnapshot);
   const [tab, setTab] = useState<Tab>("chat");
   const [error, setError] = useState("");
 
@@ -90,7 +97,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
           {st.peer === "closed" && !ended && (
             <div className="banner warn">
               The direct connection to the employee's computer closed.{" "}
-              <button type="button" onClick={() => void live.connectPeer()}>Reconnect</button>
+              <button type="button" onClick={() => void live?.connectPeer()}>Reconnect</button>
             </div>
           )}
           {st.peer === "connecting" && <div className="banner warn">Connecting to the employee's computer...</div>}
@@ -109,7 +116,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
               })}
             </div>
             <div style={{ marginTop: 12 }}>
-              {!live.client || st.peer !== "open" ? (
+              {!live?.client || st.peer !== "open" ? (
                 <p className="muted">Tools become available once the employee has approved you and the connection is up.</p>
               ) : (
                 <>
