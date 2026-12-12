@@ -1,6 +1,5 @@
 import { webcrypto } from "node:crypto";
 import { hostname as osHostname, userInfo } from "node:os";
-import WebSocket from "ws";
 import {
   HELLO_PROOF_DOMAIN,
   LIMITS,
@@ -25,7 +24,8 @@ import {
   type VerifiedTechnician,
 } from "@t-assistance/protocol";
 import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
-import { signalUrl, type AgentConfig } from "./config.js";
+import type { AgentConfig } from "./config.js";
+import { SignalClosed, TalioTransport, WsTransport, type SignalLink, type SignalTransport } from "./transport.js";
 import { createDtlsIdentity, type DtlsIdentity, type DtlsIdentityFactory } from "./dtls.js";
 import type { LocalLog } from "./locallog.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
@@ -46,6 +46,8 @@ export interface SessionResult {
 
 export interface AgentSessionOptions {
   config: AgentConfig;
+  /** Tests may pass a transport; by default `config.transport` decides. */
+  transport?: SignalTransport;
   ui: EmployeeUi;
   home: string;
   log: LocalLog;
@@ -79,11 +81,6 @@ class StartError extends Error {
 }
 /** How many times the employee may type the join code before the agent gives up. */
 const CODE_ATTEMPTS = 3;
-class SignalClosed extends Error {
-  constructor(readonly code: number) {
-    super(`signaling closed (${code})`);
-  }
-}
 
 type KnownParticipant = { tech: VerifiedTechnician; name: string };
 
@@ -96,6 +93,8 @@ function b64url(buf: ArrayBuffer): string {
 function verified(t: VerifiedTechnician): VerifiedTechnician {
   return {
     displayName: sanitizeForDisplay(t.displayName, LIMITS.displayNameChars),
+    ...(t.account ? { account: sanitizeForDisplay(t.account, LIMITS.shortTextChars) } : {}),
+    ...(t.company ? { company: sanitizeForDisplay(t.company, LIMITS.shortTextChars) } : {}),
     ...(t.email ? { email: sanitizeForDisplay(t.email, LIMITS.shortTextChars) } : {}),
     ...(t.department ? { department: sanitizeForDisplay(t.department, LIMITS.shortTextChars) } : {}),
     teams: t.teams.map((x) => sanitizeForDisplay(x, LIMITS.shortTextChars)),
@@ -118,7 +117,8 @@ export class AgentSession {
   private sessionId = "";
   private endpointToken = "";
   private privateKey?: CryptoKey;
-  private ws?: WebSocket;
+  private link?: SignalLink;
+  private readonly transport: SignalTransport;
   private iceServers: RTCIceServer[] = [];
   private ended = false;
   private lossTimer?: NodeJS.Timeout;
@@ -143,6 +143,13 @@ export class AgentSession {
     this.policy = new AgentPolicy(o.config.requireSas);
     this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
     this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform });
+    this.transport = o.transport ?? (o.config.transport === "talio"
+      ? new TalioTransport(o.config, () => this.privateKey)
+      : new WsTransport(o.config, async (nonce) => {
+          const data = new TextEncoder().encode(HELLO_PROOF_DOMAIN + this.sessionId + "\n" + nonce);
+          const sig = await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.privateKey as CryptoKey, data);
+          return { type: "hello", as: "endpoint", sessionId: this.sessionId, token: this.endpointToken, proof: b64url(sig) };
+        }));
     this.signalLossMs = o.signalLossMs ?? LIMITS.agentSignalLossSeconds * 1000;
     this.reconnectDelayMs = o.reconnectDelayMs ?? 1000;
     this.opTimeoutMs = o.opAuthorizeTimeoutMs ?? LIMITS.opAuthorizeTimeoutMs;
@@ -211,40 +218,29 @@ export class AgentSession {
       osUser: sanitizeForLog(this.o.osUser ?? safeUser(), LIMITS.shortTextChars),
       agentVersion: AGENT_VERSION,
     };
-    let res: Response;
+    let res: Awaited<ReturnType<SignalTransport["join"]>>;
     try {
-      res = await fetch(`${this.o.config.serverUrl}/sessions/join`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, endpoint, deviceKey: { kty: j.kty, crv: j.crv, x: j.x, y: j.y } }),
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      });
+      res = await this.transport.join({ code, endpoint, deviceKey: { kty: j.kty, crv: j.crv, x: j.x, y: j.y } });
     } catch {
       throw new StartError("Could not reach the support server.");
     }
     if (res.status === 404) throw new StartError("That code is not valid, has expired, or was already used. Ask IT for a new one.", true);
     if (res.status === 429) throw new StartError("Too many attempts. Wait a few minutes and try again.");
-    if (!res.ok) throw new StartError(`The support server refused the request (${res.status}).`);
-    const body = (await res.json().catch(() => null)) as { sessionId?: unknown; endpointToken?: unknown } | null;
+    if (res.status < 200 || res.status > 299) throw new StartError(`The support server refused the request (${res.status}).`);
+    const body = res.body;
     if (!body || typeof body.sessionId !== "string" || typeof body.endpointToken !== "string") throw new StartError("The support server sent an unexpected answer.");
     this.sessionId = body.sessionId;
     this.endpointToken = body.endpointToken;
+    this.transport.setSession(this.sessionId, this.endpointToken);
     this.o.log.append({ type: "session_joined", sessionId: this.sessionId, outcome: "success", detail: { server: this.o.config.serverUrl } });
   }
 
   private async refreshIce(first = false): Promise<void> {
     try {
-      const res = await fetch(`${this.o.config.serverUrl}/sessions/${encodeURIComponent(this.sessionId)}/ice-servers`, {
-        headers: { authorization: `Bearer ${this.endpointToken}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      const body = (await res.json()) as { iceServers?: unknown };
-      if (Array.isArray(body.iceServers)) {
-        this.iceServers = body.iceServers.filter(
-          (s): s is RTCIceServer => typeof s === "object" && s !== null && (typeof (s as RTCIceServer).urls === "string" || Array.isArray((s as RTCIceServer).urls)),
+      const list = await this.transport.iceServers();
+      if (Array.isArray(list)) {
+        this.iceServers = list.filter(
+          (x): x is RTCIceServer => typeof x === "object" && x !== null && (typeof (x as RTCIceServer).urls === "string" || Array.isArray((x as RTCIceServer).urls)),
         );
       }
     } catch {
@@ -253,55 +249,29 @@ export class AgentSession {
   }
 
   // ============================================================== signaling
-  private connectOnce(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(signalUrl(this.o.config.serverUrl), { maxPayload: LIMITS.wsMaxPayloadBytes, handshakeTimeout: 10_000, followRedirects: false });
-      this.ws = ws;
-      let welcomed = false;
-      this.welcomeWaiter = {
-        resolve: () => {
-          welcomed = true;
-          resolve();
-        },
-        reject,
-      };
-      ws.on("message", (data, isBinary) => {
-        if (ws !== this.ws || isBinary) return;
-        const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : data.toString();
-        const json = parseJsonText(text, LIMITS.wsMaxPayloadBytes);
-        const msg = json.ok ? parseServerToClient(json.value) : json;
-        if (!msg.ok) {
-          this.o.log.append({ type: "signal_invalid_message", sessionId: this.sessionId, outcome: "failure" });
-          return;
-        }
-        void this.onSignal(msg.value).catch((err) => this.o.log.append({ type: "internal_error", sessionId: this.sessionId, outcome: "failure", detail: { error: String(err) } }));
-      });
-      ws.on("error", () => undefined);
-      ws.on("close", (code) => {
-        if (ws !== this.ws) return;
-        this.ws = undefined;
-        if (!welcomed) reject(new SignalClosed(code));
+  private async connectOnce(): Promise<void> {
+    const handlers = {
+      onMessage: (m: ServerToClient) => {
+        void this.onSignal(m).catch((err) => this.o.log.append({ type: "internal_error", sessionId: this.sessionId, outcome: "failure", detail: { error: String(err) } }));
+      },
+      onInvalid: () => this.o.log.append({ type: "signal_invalid_message", sessionId: this.sessionId, outcome: "failure" }),
+      onClose: (code: number) => {
+        this.link = undefined;
         this.onSignalClosed(code);
-      });
-    });
+      },
+    };
+    this.link = await this.transport.connect(handlers);
   }
 
   private sendSignal(msg: ClientToServer): boolean {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify(msg));
-    return true;
+    return this.link ? this.link.send(msg) : false;
   }
 
   private async onSignal(m: ServerToClient): Promise<void> {
     if (this.ended) return;
     switch (m.type) {
-      case "challenge": {
-        const data = new TextEncoder().encode(HELLO_PROOF_DOMAIN + this.sessionId + "\n" + m.nonce);
-        const sig = await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.privateKey as CryptoKey, data);
-        this.sendSignal({ type: "hello", as: "endpoint", sessionId: this.sessionId, token: this.endpointToken, proof: b64url(sig) });
-        return;
-      }
+      case "challenge":
+        return; // answered by the transport
       case "welcome":
         this.policy.signalingConnected = true;
         if (this.lossTimer) clearTimeout(this.lossTimer);
@@ -751,20 +721,9 @@ export class AgentSession {
     await this.requests.abortAll();
     for (const p of [...this.peers.values()]) p.close();
     this.peers.clear();
-    const ws = this.ws;
-    this.ws = undefined;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      if (reason !== "server") {
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 1500);
-          ws.send(JSON.stringify({ type: "end" }), () => (clearTimeout(t), resolve()));
-        });
-      }
-      ws.close(1000);
-      setTimeout(() => ws.terminate(), 1000).unref();
-    } else {
-      ws?.terminate();
-    }
+    const link = this.link;
+    this.link = undefined;
+    if (link) await link.close({ sendEnd: reason !== "server" });
     this.o.log.append({ type: "session_ended", sessionId: this.sessionId || undefined, outcome: reason === "error" ? "failure" : "success", detail: { reason, ...(message ? { message } : {}) } });
     this.o.ui.notify({ kind: "info", text: reason === "employee" ? "Session ended. Nobody has access to this computer now." : `Session ended (${message ?? reason}). Nobody has access to this computer now.` });
     this.resolveResult({ reason, message, sessionId: this.sessionId || undefined });

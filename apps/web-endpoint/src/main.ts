@@ -25,7 +25,15 @@ const stopBtn = el("button", { type: "button", textContent: "Stop sharing" });
 banner.append(bannerText, stopBtn);
 document.body.prepend(banner);
 
-const ep = new WebEndpoint({ baseUrl: "", fetchFn: fetch.bind(window), WebSocketCtor: WebSocket, RTCPeerConnection });
+// Talio hosting (T1): the page names its function in <meta name="ta-function"> (set when the page is built, so a link cannot point
+// it at another server) and the company's tenant key arrives in the address after the #: help.html#t=<16 characters>.
+const fn = document.querySelector('meta[name="ta-function"]')?.getAttribute("content") ?? "";
+const tenant = /^#?t=([A-Za-z2-7]{16})$/.exec(location.hash)?.[1];
+if (fn && !tenant) {
+  app.textContent = "This help link is incomplete. Ask IT for the link again.";
+  throw new Error("missing tenant key");
+}
+const ep = new WebEndpoint({ baseUrl: fn.replace(/\/+$/, ""), ...(fn ? { tenant } : {}), fetchFn: fetch.bind(window), WebSocketCtor: WebSocket, RTCPeerConnection });
 
 const status = el("p", { role: "status", class: "muted" });
 const prompts = el("div");
@@ -57,6 +65,8 @@ function showRequest(req: ApprovalRequest): void {
   const t = req.technician;
   const box = el("div", { class: "card" });
   box.append(el("h2", {}, `${t.displayName} wants to help you`));
+  if (t.account) box.append(el("div", {}, `Talio account: ${t.account}`));
+  if (t.company) box.append(el("div", {}, `Company: ${t.company}`));
   if (t.email) box.append(el("div", {}, `Email: ${t.email}`));
   if (t.department) box.append(el("div", {}, `Department: ${t.department}`));
   if (t.teams.length) box.append(el("div", {}, `Teams: ${t.teams.join(", ")}`));

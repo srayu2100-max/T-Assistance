@@ -112,6 +112,10 @@ export interface VerifiedTechnician {
   email?: string;
   department?: string;
   teams: string[];
+  /** Protocol 2 */
+  account?: string;
+  /** Protocol 2 */
+  company?: string;
 }
 
 // ---------- errors ----------
@@ -432,3 +436,4 @@ export * from "./sanitize.js";
 export * from "./sas.js";
 export * from "./hash.js";
 export * from "./schemas.js";
+export * from "./talio.js";

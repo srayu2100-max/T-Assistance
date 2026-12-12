@@ -1,3 +1,6 @@
+/** 2 adds the Talio HTTP transport envelopes and the optional VerifiedTechnician account and company. A server sends those two only to endpoints that joined with protocol 2. */
+export const PROTOCOL_VERSION = 2;
+
 /** Exactly the names in design section 7. */
 export const AUDIT_EVENT_TYPES = [
   "auth_login_succeeded",
