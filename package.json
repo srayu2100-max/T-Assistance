@@ -8,7 +8,8 @@
     "packages/*",
     "services/*",
     "apps/*",
-    "agents/node-agent"
+    "agents/node-agent",
+    "e2e"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
@@ -18,7 +19,8 @@
     "dev:web-endpoint": "npm run dev --workspace @t-assistance/web-endpoint",
     "test": "vitest run",
     "dev:agent": "npm run dev --workspace @t-assistance/agent",
-    "audit:verify": "npm run audit:verify --workspace @t-assistance/session-service --"
+    "audit:verify": "npm run audit:verify --workspace @t-assistance/session-service --",
+    "e2e": "npm run test --workspace @t-assistance/e2e"
   },
   "engines": {
     "node": ">=22.12"

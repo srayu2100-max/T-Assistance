@@ -6,7 +6,8 @@ const target = process.env.TASSIST_DEV_SERVER ?? "http://127.0.0.1:8080";
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    port: Number(process.env.TASSIST_DEV_PORT ?? 5173),
+    strictPort: process.env.TASSIST_DEV_PORT !== undefined,
     proxy: {
       "/auth": target,
       "/sessions": target,
