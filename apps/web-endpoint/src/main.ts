@@ -2,7 +2,7 @@ import type { Capability } from "@t-assistance/protocol";
 import "./style.css";
 import { JoinFailure, WebEndpoint, type ApprovalRequest } from "./endpoint.js";
 import { promptText } from "./model.js";
-import { DOWNLOAD_PATH, detectOs, groupCode, helpLookup } from "./help-lookup.js";
+import { downloadPath, detectOs, groupCode, helpLookup } from "./help-lookup.js";
 
 /**
  * View-and-chat web endpoint: the no-install fallback an employee opens in a desktop browser.
@@ -167,7 +167,7 @@ found.hidden = true;
 const SYSTEM_NAME = { win: "Windows", mac: "Mac" } as const;
 const FIRST_OPEN = { win: "First time only: Windows may say \u201CProtect your PC\u201D. Click More info, then Run anyway.", mac: "First time only: System Settings \u203A Privacy & Security \u203A Open Anyway." } as const;
 /** The answer step: who is waiting, ONE download button, the "already have it" hint and the no-install choice. */
-function showFound(f: { tenant: string; company: string; technician: { displayName: string; account?: string } }, typed: string): void {
+function showFound(f: { tenant: string; company: string; technician: { displayName: string; account?: string }; link: string }, typed: string): void {
   form.hidden = true;
   status.textContent = "";
   const os = detectOs({ userAgent: navigator.userAgent, platform: navigator.platform, userAgentData: (navigator as { userAgentData?: { platform?: string } }).userAgentData });
@@ -179,13 +179,13 @@ function showFound(f: { tenant: string; company: string; technician: { displayNa
   const dl = el("div", { class: "card", id: "dl" });
   if (os === "other") {
     dl.append(el("h2", {}, "Open this page on the computer that needs help"));
-    dl.append(el("div", { class: "row" }, el("a", { class: "btn primary", id: "dlWin", href: DOWNLOAD_PATH.win }, "Download support app for Windows"), el("a", { class: "btn", id: "dlMac", href: DOWNLOAD_PATH.mac }, "Download support app for Mac")));
+    dl.append(el("div", { class: "row" }, el("a", { class: "btn primary", id: "dlWin", href: downloadPath(f.link, "win") }, "Download support app for Windows"), el("a", { class: "btn", id: "dlMac", href: downloadPath(f.link, "mac") }, "Download support app for Mac")));
   } else {
     const other = os === "win" ? "mac" : "win";
-    const main = el("a", { class: "btn primary", id: "dlMain", href: DOWNLOAD_PATH[os] }, "Download support app");
+    const main = el("a", { class: "btn primary", id: "dlMain", href: downloadPath(f.link, os) }, "Download support app");
     main.setAttribute("data-os", os);
     dl.append(el("div", { class: "row" }, main));
-    dl.append(el("p", { class: "muted" }, `For ${SYSTEM_NAME[os]}. `, el("a", { id: "dlOther", href: DOWNLOAD_PATH[other] }, `Other system: ${SYSTEM_NAME[other]}`)));
+    dl.append(el("p", { class: "muted" }, `For ${SYSTEM_NAME[os]}. `, el("a", { id: "dlOther", href: downloadPath(f.link, other) }, `Other system: ${SYSTEM_NAME[other]}`)));
     dl.append(el("p", { class: "muted", id: "firstOpen" }, FIRST_OPEN[os]));
   }
   dl.append(el("p", { id: "haveApp" }, "Already have the app? Open it and type the code ", el("b", { class: "sas", id: "codeShown" }, groupCode(typed)), "."));

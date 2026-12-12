@@ -10,8 +10,11 @@ export function detectOs(nav: { userAgent?: string; platform?: string; userAgent
   if (p.includes("mac") || /macintosh|mac os x/i.test(ua)) return "mac";
   return "other";
 }
-/** The generic downloads on Talio's own address. (W1b makes them join by themselves; until then the employee types the code.) */
-export const DOWNLOAD_PATH: Record<"win" | "mac", string> = { win: "/download/agent-windows", mac: "/download/agent-mac" };
+/**
+ * The per-person download on Talio's own address (W1b): `/d/<L>/<os>` streams the support app with this help link's one-time token
+ * inside it, so the app joins by itself. `L` is the link from help.lookup (43 characters, base64url: safe in a path).
+ */
+export function downloadPath(link: string, os: "win" | "mac"): string { return `/d/${encodeURIComponent(link)}/${os}`; }
 
 /** `482915736` or `482 915-736` becomes `482 915 736`; anything that is not nine digits is returned trimmed, unchanged. */
 export function groupCode(input: string): string {

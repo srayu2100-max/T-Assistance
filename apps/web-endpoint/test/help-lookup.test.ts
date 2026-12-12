@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DOWNLOAD_PATH, detectOs, groupCode, helpLookup } from "../src/help-lookup.js";
+import { downloadPath, detectOs, groupCode, helpLookup } from "../src/help-lookup.js";
 
-const found = { tenant: "AAAAAAAAAAAAAAAA", company: "Riverside Hotel", technician: { displayName: "Somchai P.", account: "somchai.p" } };
+const found = { tenant: "AAAAAAAAAAAAAAAA", company: "Riverside Hotel", technician: { displayName: "Somchai P.", account: "somchai.p" }, link: "k7Qx".padEnd(43, "A"), linkExpiresAt: "2026-12-14T08:15:00.000Z" };
 const reply = (status: number, body?: unknown) => (async () => new Response(body === undefined ? null : JSON.stringify(body), { status })) as unknown as typeof fetch;
 
 describe("detectOs", () => {
@@ -17,8 +17,11 @@ describe("detectOs", () => {
     expect(detectOs({ userAgent: "x", userAgentData: { platform: "macOS" } })).toBe("mac");
     expect(detectOs({ userAgent: "x", userAgentData: { platform: "Windows" } })).toBe("win");
   });
-  it("downloads are Talio's own paths, never GitHub", () => {
-    expect(DOWNLOAD_PATH).toEqual({ win: "/download/agent-windows", mac: "/download/agent-mac" });
+  it("downloads are Talio's own per-person paths /d/<link>/<os>, never GitHub, and never hold the code", () => {
+    const L = "k7Qx".padEnd(43, "A");
+    expect(downloadPath(L, "win")).toBe(`/d/${L}/win`);
+    expect(downloadPath(L, "mac")).toBe(`/d/${L}/mac`);
+    expect(downloadPath(L, "mac")).not.toMatch(/\d{9}|github/i);
   });
 });
 
