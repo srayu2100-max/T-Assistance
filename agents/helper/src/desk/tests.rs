@@ -197,7 +197,8 @@ impl Rig {
     }
 
     fn send(&self, v: Value) {
-        self.to_helper.as_ref().unwrap().send(encode_json(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap();
+        // The helper may already have exited (for example after a bad version).
+        let _ = self.to_helper.as_ref().unwrap().send(encode_json(&serde_json::to_vec(&v).unwrap()).unwrap());
     }
     fn fire(&self, e: BannerEvent) {
         self.events.lock().unwrap().as_ref().unwrap().send(e).unwrap();

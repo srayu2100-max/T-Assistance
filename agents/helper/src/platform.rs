@@ -161,8 +161,6 @@ pub struct Platform {
 /// is always "visible". It is selected by the build target, never by a flag, so a production helper cannot be
 /// switched into it.
 pub fn native(events: std::sync::mpsc::Sender<BannerEvent>) -> Platform {
-    #[cfg(not(any(windows, target_os = "macos")))]
-    #[allow(clippy::needless_return)]
     #[cfg(windows)]
     {
         crate::win::platform(events)
