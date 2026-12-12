@@ -309,7 +309,10 @@ export class WebEndpoint {
     this.screen = undefined;
     for (const peer of this.peers.values()) await peer.video?.sender.replaceTrack(null).catch(() => undefined);
     const changed = this.model.revokeViewForAll();
-    for (const pid of changed) this.send({ type: "consent", participantId: pid, granted: this.model.grantedTo(pid) });
+    for (const pid of changed) {
+      this.send({ type: "consent", participantId: pid, granted: this.model.grantedTo(pid) });
+      this.sendCaps(pid); // the console clears its video and drops "View screen" from what it shows as allowed
+    }
     this.emit({ type: "change" });
   }
 
@@ -407,6 +410,7 @@ export class WebEndpoint {
     if (matched) {
       if (peer) peer.sasOk = true;
       this.sasRounds.confirm(participantId);
+      this.sendCaps(participantId); // the console shows "typed correctly" only when told
       const held = this.heldChat.get(participantId) ?? [];
       this.heldChat.delete(participantId);
       for (const m of held) void this.onCtl(participantId, JSON.stringify({ t: "chat", id: m.id, text: m.text }));
@@ -437,7 +441,11 @@ export class WebEndpoint {
     if (!peer) return;
     const track = this.screen?.getVideoTracks()[0];
     await peer.video?.sender.replaceTrack(track && this.model.mayView(pid) ? track : null).catch(() => undefined);
-    this.ctlSend(pid, { t: "caps", effective: this.effective(pid), sasConfirmed: false });
+    this.sendCaps(pid);
+  }
+
+  private sendCaps(pid: string): void {
+    this.ctlSend(pid, { t: "caps", effective: this.effective(pid), sasConfirmed: this.peers.get(pid)?.sasOk === true });
   }
 
   // --------------------------------------------------------------------- chat

@@ -33,6 +33,9 @@ test("web endpoint: SAS, screen, chat, stop sharing, end", async ({ watched }) =
   const sas = digits(await bob.getByLabel("Security code").textContent({ timeout: 30_000 }));
   await employee.getByLabel("Security code").fill(sas);
   await employee.getByRole("button", { name: "Check" }).click();
+  // L2: the console is told the employee typed the code correctly.
+  await expect(bob.getByText("The employee typed this code correctly")).toBeVisible();
+  await expect(bob.getByRole("row", { name: /Allowed now/ })).toContainText("View screen");
 
   await bob.getByRole("tab", { name: /^Screen/ }).click();
   const video = bob.locator("video.screen");
@@ -49,8 +52,33 @@ test("web endpoint: SAS, screen, chat, stop sharing, end", async ({ watched }) =
 
   await employee.getByRole("button", { name: "Stop sharing" }).click();
   await bob.getByRole("tab", { name: /^Screen/ }).click();
+  // M2: the frozen frame goes away and "View screen" is no longer allowed.
   await expect(bob.getByText("The employee has not started sharing their screen.")).toBeVisible({ timeout: 5000 });
+  await expect(bob.locator("video.screen")).toHaveCount(0);
+  await expect(bob.getByRole("row", { name: /Allowed now/ })).not.toContainText("View screen", { timeout: 5000 });
 
   await bob.getByRole("button", { name: "End session" }).click();
   await expect(employee.getByText(/The session is over/)).toBeVisible();
+});
+
+test("web endpoint: a wrong code clears the stale code, a new round recovers", async ({ watched }) => {
+  const bob = await watched.signIn("bob");
+  const code = await startSession(bob);
+  const employee = await watched.open(URLS.web);
+  await employeeJoins(employee, code);
+  const first = digits(await bob.getByLabel("Security code").textContent({ timeout: 30_000 }));
+  await employee.getByLabel("Security code").fill(first === "000000" ? "111111" : "000000");
+  await employee.getByRole("button", { name: "Check" }).click();
+
+  // L3: the old code is not shown as current while the new check starts.
+  await expect(bob.getByText("The code did not match; starting a new check...")).toBeVisible();
+  await expect(bob.getByLabel("Security code")).toHaveCount(0);
+  await expect(bob.getByLabel("Security code")).not.toHaveText(first, { timeout: 30_000 });
+  const second = digits(await bob.getByLabel("Security code").textContent());
+  expect(second).not.toBe(first);
+  await employee.getByLabel("Security code").fill(second);
+  await employee.getByRole("button", { name: "Check" }).click();
+  await expect(bob.getByText("The employee typed this code correctly")).toBeVisible();
+  await bob.getByRole("tab", { name: /^Screen/ }).click();
+  await expect.poll(() => bob.locator("video.screen").evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
 });

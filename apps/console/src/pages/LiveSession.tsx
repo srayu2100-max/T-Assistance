@@ -94,7 +94,8 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
               </p>
             </div>
           )}
-          {st.peer === "closed" && !ended && (
+          {st.recheck && !sasText && !ended && <div className="banner warn">The code did not match; starting a new check...</div>}
+          {st.peer === "closed" && !ended && !st.recheck && (
             <div className="banner warn">
               The direct connection to the employee's computer closed.{" "}
               <button type="button" onClick={() => void live?.connectPeer()}>Reconnect</button>

@@ -60,7 +60,10 @@ describe("web endpoint over real loopback WebRTC: commit-before-reveal and a typ
     const { ep, pid, client, seen } = await setup();
     expect(seen[0]).toBe("commit_request");
     expect(seen.indexOf("offer")).toBeGreaterThan(0);
+    const caps: boolean[] = [];
+    client.onCaps((_effective, confirmed) => caps.push(confirmed));
     expect(ep.confirmSas(pid, `${client.sas!.slice(0, 3)} ${client.sas!.slice(3)}`)).toBe(true);
+    await until(() => caps.includes(true)); // audit L2: the console is told the code was typed correctly
     await until(() => w!.h.audit.types().includes("sas_confirmed"));
     client.close();
   });

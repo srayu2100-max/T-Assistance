@@ -17,6 +17,8 @@ export interface LiveState {
   agentSasConfirmed: boolean;
   error?: string;
   screen?: MediaStream;
+  /** The last check ended before the employee confirmed the code: a new check is starting. */
+  recheck?: boolean;
 }
 
 /** The part of WebSocket this class uses (so tests can inject a fake). */
@@ -216,6 +218,14 @@ export class LiveConnection {
   }
 
   private lastPeerStart = 0;
+  private remote?: { stream: MediaStream; live: boolean };
+
+  /** Show the remote screen only while it is flowing and the employee still allows `view`. */
+  private syncScreen(): void {
+    const show = !!this.remote?.live && this.state.effective.includes("view");
+    const next = show ? this.remote?.stream : undefined;
+    if (next !== this.state.screen) this.set({ screen: next });
+  }
 
   async connectPeer(): Promise<void> {
     if (this.peerStarting) return;
@@ -225,6 +235,7 @@ export class LiveConnection {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     this.lastPeerStart = Date.now();
     this.client?.close();
+    this.remote = undefined;
     this.set({ peer: "connecting", sas: null, effective: [], agentSasConfirmed: false, screen: undefined });
     try {
       const ice = await this.deps.fetchIceServers(this.sessionId);
@@ -235,16 +246,39 @@ export class LiveConnection {
         receiveVideo: this.isWeb(),
       });
       this.client = client;
-      client.onSas((sas) => this.set({ sas }));
-      client.onCaps((effective, sasConfirmed) => this.set({ effective, agentSasConfirmed: sasConfirmed }));
-      client.onTrack((screen) => this.set({ screen }));
+      client.onSas((sas) => this.set({ sas, recheck: false }));
+      client.onCaps((effective, sasConfirmed) => {
+        this.set({ effective, agentSasConfirmed: sasConfirmed });
+        this.syncScreen();
+      });
+      client.onTrack((stream) => {
+        this.remote = { stream, live: !stream.getVideoTracks().some((t) => t.muted) };
+        for (const track of stream.getVideoTracks()) {
+          const update = () => {
+            if (this.remote?.stream !== stream) return;
+            this.remote.live = !stream.getVideoTracks().some((t) => t.muted) && stream.getVideoTracks().some((t) => t.readyState === "live");
+            this.syncScreen();
+          };
+          // Remote tracks start muted and are muted again when the sender stops (replaceTrack(null)).
+          track.addEventListener("mute", update);
+          track.addEventListener("unmute", update);
+          track.addEventListener("ended", update);
+        }
+        this.syncScreen();
+      });
       client.onClose(() => {
-        if (this.client === client) this.set({ peer: "closed", effective: [] });
+        if (this.client !== client) return;
+        // A code that was shown but never confirmed is stale once the connection closes (a wrong code closes it).
+        const unconfirmed = this.state.sas !== null && !this.state.agentSasConfirmed;
+        this.remote = undefined;
+        this.set({ peer: "closed", effective: [], sas: null, screen: undefined, recheck: unconfirmed });
+        if (unconfirmed) setTimeout(() => this.maybeStartPeer(), 0);
       });
       const hello = await client.connect(30_000);
-      this.set({ peer: "open", effective: hello.effective, agentSasConfirmed: hello.sasConfirmed });
+      this.set({ peer: "open", effective: hello.effective, agentSasConfirmed: hello.sasConfirmed, recheck: false });
+      this.syncScreen();
     } catch (err) {
-      this.set({ peer: "closed", error: err instanceof Error ? err.message : "Could not connect to the employee's computer" });
+      this.set({ peer: "closed", recheck: false, error: err instanceof Error ? err.message : "Could not connect to the employee's computer" });
     } finally {
       this.peerStarting = false;
     }
