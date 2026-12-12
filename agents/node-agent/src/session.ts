@@ -499,6 +499,11 @@ export class AgentSession {
     }
     // Each round is one more chance for an interceptor to hit a matching 6-digit code, so rounds are rationed.
     const round = this.sasRounds.take(pid);
+    if (round === "too_fast") {
+      // A retry inside the minimum gap is just ignored (it still used up one unconfirmed round); not a mismatch.
+      this.o.log.append({ type: "commit_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "too soon after the previous round" } });
+      return;
+    }
     if (round !== "ok") {
       this.commits.delete(pid);
       await this.suspectInterception(pid, `too many security-check rounds (${round})`, this.peers.get(pid));
@@ -587,7 +592,10 @@ export class AgentSession {
       this.policy.setSas(pid, ok);
       this.sendSignal({ type: "sas_result", participantId: pid, matched: ok });
       this.o.log.append({ type: ok ? "sas_confirmed" : "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: ok ? "success" : "failure" });
-      if (ok) void this.requests.releaseChat(pid);
+      if (ok) {
+        this.sasRounds.confirm(pid);
+        void this.requests.releaseChat(pid);
+      }
       else await this.afterFailedSas(pid, name, peer);
       this.refreshPeers();
       this.banner();

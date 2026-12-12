@@ -147,9 +147,15 @@ export class LiveConnection {
     void this.connectPeer();
   }
 
+  private lastPeerStart = 0;
+
   async connectPeer(): Promise<void> {
     if (this.peerStarting) return;
     this.peerStarting = true;
+    // The employee's side answers at most one round per LIMITS.sasRoundMinGapMs: back off at least that long.
+    const wait = this.lastPeerStart + LIMITS.sasRoundMinGapMs + 250 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    this.lastPeerStart = Date.now();
     this.client?.close();
     this.set({ peer: "connecting", sas: null, effective: [], agentSasConfirmed: false, screen: undefined });
     try {

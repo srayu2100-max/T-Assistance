@@ -191,3 +191,40 @@ small. Merge once N1 is done. N2-N5 can wait for v1.1.
   - a MITM that keeps both legs consistent (see N1);
   - any limit on rounds;
   - chat while the SAS is unconfirmed (N2).
+
+---
+
+## Verification of N1–N5 (commits e7077ad, a4c27c5)
+
+Reviewer: advisor, 2026-12-12. Read-only: I wrote only this section. Every claim below was checked in
+`git diff 732f269..a4c27c5`.
+
+### Test results observed
+
+| Check | Result |
+| --- | --- |
+| `npm test` | 30 files, **546 tests, all passed** (62.6 s) |
+| `npm run typecheck` | exit 0 |
+| `npm run build` | exit 0 |
+
+### Verdict
+
+**Ready after fixes.** All four security items (N1, N2, N4, N5) are correct, and N3 is honestly documented.
+N1 introduced one Medium functional regression (V1 below), which should be fixed before merge. The fix is
+small and does not weaken N1.
+
+### Items
+
+| # | Status | Evidence |
+| --- | --- | --- |
+| N1 | **Confirmed** | `SasRoundLimiter` lives in `packages/protocol/src/sas.ts`. It is created by `AgentSession` and by `WebEndpoint`, which are the employee side. It is consulted in `onCommitRequest` (`agents/node-agent/src/session.ts:501`; `apps/web-endpoint/src/endpoint.ts:339`) **before** any certificate or commitment is created, so the server and the console cannot bypass it. The limits come from `LIMITS`: a 2 s gap, 3 rounds per 5 minutes, 3 rounds per session. **Reset resistance:** (1) the counters are keyed by participant id and are never forgotten (`forget()` has no callers); (2) they live as long as the agent or browser session, so they survive peer closes, `sas_reset` and signaling reconnects; (3) a re-used participant id stays capped. Getting a fresh budget needs a new participant id or a new join, and both require a fresh employee approval prompt or a new code typed by the employee. **Penalty:** a round over the cap sends `sas_result false`, closes the peer and counts as a mismatch, and the second mismatch removes a guest or ends the owner's session. The bound therefore holds at 3 rounds, about 3×10⁻⁶ per approved participant. **Tests:** e2e tests use a client that requests a fresh commitment and makes a fresh offer every round (a consistent interceptor's traffic pattern). Round 4 gets no commitment, a mismatch is audited, and a further round ends the session. Separate tests cover the gap cap, the window cap, the web endpoint and the bound. |
+| N2 | **Confirmed** | Agent: `chatIn` holds up to 20 messages while `requireSas` is on and the SAS is unconfirmed. A notice says a message is waiting, without its text. Held messages are released through the normal authorise path only after a correct typed code, and dropped on revoke, abort or failure. Web endpoint: messages are held until `peer.sasOk`. Messages the employee sends out (`say`) are not gated, which is acceptable. |
+| N4 | **Confirmed** | `AgentClient.connect` calls `RTCPeerConnection.generateCertificate` only after the commitment has arrived, and uses it for that one connection. The spy test checks the order (commit, then generate, then a new connection) and that each round gets a new certificate. The Node polyfill lacks `generateCertificate` and falls back to a fresh certificate for each connection. |
+| N5 | **Confirmed** | `@peculiar/x509` `3.1.0` and `reflect-metadata` `0.2.2` are pinned exactly in `agents/node-agent/package.json`. The exception is recorded in design §1.6. |
+| N3 | **Not fixed, documented** | The README's known gaps list the Windows process-tree gap and the manual Windows pass. I accept this for v1 on condition that the Windows pass happens before any Windows rollout. |
+
+### New finding
+
+| # | Sev | Where | Problem | Failure scenario | Required fix |
+| --- | --- | --- | --- | --- | --- |
+| V1 | Medium (functional; no security weakness) | `packages/protocol/src/limits.ts` (`sasRoundsPerSession: 3`); `agents/node-agent/src/session.ts:501-505`; `apps/console/src/live.ts:142-147` | The per-session budget of 3 rounds per participant is never replenished, even after the employee types the code correctly. Every peer drop makes the console reconnect automatically, because `maybeStartPeer` runs on each session snapshot. A round refused only as `too_fast` also counts as a mismatch. | Over an 8-hour session with ordinary connection drops (laptop sleep, Wi-Fi change, ICE failure), the 4th reconnection is reported to the employee as "someone may be intercepting". The 5th removes the technician or ends the owner's session. False interception alarms teach employees to ignore the real ones. | Replenish a participant's budget after a **successful** typed-code confirmation. This keeps the bound per verified connection, since every new budget costs the attacker a correct human confirmation it cannot fake. Alternatively, ask the employee on their own screen before granting more rounds. Do not count `too_fast` as a mismatch: just ignore that round. On the console, add a back-off of at least the minimum gap before reconnecting. Add a test: confirm the code, drop the peer, and check that a 4th round is answered. |

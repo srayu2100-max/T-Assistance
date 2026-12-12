@@ -127,8 +127,34 @@ describe("commit/offer rounds are rationed (review N1)", () => {
     rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 1500, perWindow: 100, perSession: 100 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });
     expect(await round(rig)).toBe("answered");
     expect(await round(rig)).toBe("silent");
-    await until(() => audit(rig!).some((e) => e.type === "sas_mismatch"), 4000, "counted");
+    // a retry that is too fast is ignored: no warning, no mismatch, nobody removed
+    await new Promise((r) => setTimeout(r, 400));
+    expect(audit(rig).some((e) => e.type === "sas_mismatch")).toBe(false);
+    expect(rig.ui.notices.some((n) => n.kind === "warning")).toBe(false);
+    expect(rig.agent.policy.has(rig.participantId)).toBe(true);
   }, 30_000);
+
+  it("ten honest reconnects, each confirmed by a typed code, never raise a warning (review V1)", async () => {
+    rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 0 } } });
+    for (let i = 0; i < 10; i++) {
+      const c = clientVia(rig);
+      rig.ui.sasSource = () => c.waitForSas(8000).catch(() => null);
+      await c.connect(10_000);
+      await until(() => rig!.agent.policy.sasOf(rig!.participantId), 5000, `round ${i} confirmed`);
+      c.close();
+      await until(() => !rig!.agent.policy.sasOf(rig!.participantId), 5000, `round ${i} peer dropped`);
+    }
+    expect(rig.ui.notices.filter((n) => n.kind === "warning")).toEqual([]);
+    expect(audit(rig).filter((e) => e.type === "sas_mismatch")).toHaveLength(0);
+    expect(audit(rig).filter((e) => e.type === "sas_confirmed")).toHaveLength(10);
+  }, 90_000);
+
+  it("a consistent interceptor that is never confirmed by a typed code is still stopped after the cap, even after honest rounds (V1)", async () => {
+    rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 0, perWindow: 100, perSession: 3 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });
+    for (let i = 0; i < 3; i++) expect(await round(rig)).toBe("answered");
+    expect(await round(rig)).toBe("silent"); // unconfirmed budget spent
+    await until(() => rig!.ui.notices.some((n) => n.kind === "warning"), 4000, "warning");
+  }, 60_000);
 
   it("the window cap applies on its own", async () => {
     rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 0, perWindow: 2, perSession: 100 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });

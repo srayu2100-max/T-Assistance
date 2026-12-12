@@ -74,22 +74,40 @@ describe("SAS commitment (review H1)", () => {
   });
 });
 
-describe("SAS round limits (review N1)", () => {
-  it("allows 3 rounds a session, 3 per 5 minutes and 2 s apart by default", () => {
+describe("SAS round limits (review N1, V1)", () => {
+  it("refuses a too-fast retry without it being a mismatch, but it still uses up an unconfirmed round", () => {
     let t = 1_000_000;
     const l = new SasRoundLimiter({}, () => t);
     expect(l.take("p")).toBe("ok");
     t += 500;
     expect(l.take("p")).toBe("too_fast");
     t += 2000;
-    expect(l.take("p")).toBe("ok");
-    t += 2000;
-    expect(l.take("p")).toBe("ok");
+    expect(l.take("p")).toBe("ok"); // third unconfirmed round
     t += 2000;
     expect(l.take("p")).toBe("session");
     t += 3600_000;
     expect(l.take("p")).toBe("session"); // time does not give a session more rounds
     expect(l.take("other")).toBe("ok"); // per participant
+  });
+  it("only a confirmed (correctly typed) round refills the budget", () => {
+    let t = 0;
+    const l = new SasRoundLimiter({}, () => t);
+    for (let cycle = 0; cycle < 10; cycle++) {
+      for (let i = 0; i < 3; i++) {
+        expect(l.take("p"), `cycle ${cycle} round ${i}`).toBe("ok");
+        t += 2100;
+      }
+      l.confirm("p"); // the employee typed the code
+    }
+    // without a confirmation the budget stays spent
+    for (let i = 0; i < 3; i++) {
+      expect(l.take("q")).toBe("ok");
+      t += 2100;
+    }
+    expect(l.take("q")).not.toBe("ok");
+    expect(l.take("p")).toBe("ok");
+    l.confirm("other"); // confirming someone else refills nobody
+    expect(l.take("q")).not.toBe("ok");
   });
   it("the window cap bites before the session cap when the session allowance is larger", () => {
     let t = 0;
@@ -102,16 +120,15 @@ describe("SAS round limits (review N1)", () => {
     t += 300_000;
     expect(l.take("p")).toBe("ok");
   });
-  it("keeps the interception chance per session at about one in a million, at most 3 in a million", () => {
-    // Each round is one try at a 6-digit collision (1e-6). Even with a fast attacker (130 rounds a second)
-    // only LIMITS.sasRoundsPerSession rounds are answered; without the cap it would be ~7.5 % in ten minutes.
+  it("keeps the chance per unconfirmed streak at about one in a million per round, at most 3 in a million", () => {
+    // Each round is one try at a 6-digit collision (1e-6). A streak of unconfirmed rounds is capped at
+    // LIMITS.sasRoundsPerSession; a new streak needs the employee to type a correct code (a verified, not
+    // an intercepted, connection). Without the cap: ~7.5 % in ten minutes at 130 rounds a second.
     const capped = sasInterceptionBound(LIMITS.sasRoundsPerSession);
     expect(LIMITS.sasRoundsPerSession).toBe(3);
     expect(capped).toBeLessThanOrEqual(3.0001e-6);
     expect(capped).toBeGreaterThan(2.9e-6);
-    const unlimited = sasInterceptionBound(130 * 600);
-    expect(unlimited).toBeGreaterThan(0.07);
-    // a two-mismatch removal means failed typed attempts never add rounds beyond the cap either
+    expect(sasInterceptionBound(130 * 600)).toBeGreaterThan(0.07);
     expect(LIMITS.sasRoundsPerWindow).toBeLessThanOrEqual(LIMITS.sasRoundsPerSession);
   });
 });

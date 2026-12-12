@@ -32,9 +32,9 @@ export const LIMITS = {
   sessionCreatesPerMinute: 10,
   /**
    * Commit/offer rounds the employee's side answers per participant (review N1). Every round gives a man in the
-   * middle one fresh chance of a 6-digit collision (1 in 1 000 000), so rounds are rationed: at most
+   * middle one fresh chance of a 6-digit collision (1 in 1 000 000), so UNCONFIRMED rounds are rationed (a correctly typed code refills the budget, review V1): at most
    * sasRoundsPerWindow in any sasRoundWindowSeconds, sasRoundsPerSession in all, sasRoundMinGapMs apart.
-   * Worst case per session: sasRoundsPerSession x 1e-6 = 3e-6. Going over is treated as a suspected interception.
+   * Worst case per streak of unconfirmed rounds: sasRoundsPerSession x 1e-6 = 3e-6. Going over is treated as a suspected interception.
    */
   sasRoundMinGapMs: 2000,
   sasRoundsPerWindow: 3,

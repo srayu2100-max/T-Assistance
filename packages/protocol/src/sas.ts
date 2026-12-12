@@ -101,7 +101,7 @@ export function sasInterceptionBound(rounds: number): number {
 }
 
 /**
- * Rations commit/offer rounds per participant (review N1). Without a limit a compromised server could run
+ * Rations UNCONFIRMED commit/offer rounds per participant (review N1, V1: a typed-correct code refills it). Without a limit a compromised server could run
  * ~100 rounds a second against the endpoint until two codes collide. Used by the agent and the web endpoint.
  */
 export class SasRoundLimiter {
@@ -116,7 +116,11 @@ export class SasRoundLimiter {
     this.limits = { ...DEFAULT_SAS_ROUND_LIMITS, ...limits };
   }
 
-  /** Counts the round when it is allowed; refused rounds are not counted again. */
+  /**
+   * Counts a round against the UNCONFIRMED budget. "too_fast" (inside the minimum gap) is refused and counted,
+   * but is only a retry to be ignored, never a mismatch. "window" and "session" mean the budget of rounds
+   * that no human has confirmed is spent: that alone is a suspected interception.
+   */
   take(participantId: string): "ok" | "too_fast" | "window" | "session" {
     const t = this.now();
     const recent = (this.rounds.get(participantId) ?? []).filter((x) => t - x < this.limits.windowMs);
@@ -124,11 +128,20 @@ export class SasRoundLimiter {
     if (total >= this.limits.perSession) return "session";
     if (recent.length >= this.limits.perWindow) return "window";
     const last = recent[recent.length - 1];
-    if (last !== undefined && t - last < this.limits.minGapMs) return "too_fast";
     recent.push(t);
     this.rounds.set(participantId, recent);
     this.totals.set(participantId, total + 1);
+    if (last !== undefined && t - last < this.limits.minGapMs) return "too_fast";
     return "ok";
+  }
+
+  /**
+   * The employee typed the correct code for this participant's round: refill the budget. This is the only
+   * way to get more rounds, and it costs a correctly typed code that only a real connection can produce.
+   */
+  confirm(participantId: string): void {
+    this.rounds.delete(participantId);
+    this.totals.delete(participantId);
   }
 
   forget(participantId: string): void {

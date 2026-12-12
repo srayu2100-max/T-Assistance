@@ -337,6 +337,7 @@ export class WebEndpoint {
     if (this.model.grantedTo(pid).length === 0) return;
     // Rounds are rationed: each one is another chance for an interceptor's codes to collide (review N1).
     const round = this.sasRounds.take(pid);
+    if (round === "too_fast") return; // a retry inside the minimum gap is ignored, not a mismatch
     if (round !== "ok") {
       this.commits.delete(pid);
       this.send({ type: "sas_result", participantId: pid, matched: false });
@@ -405,6 +406,7 @@ export class WebEndpoint {
     this.send({ type: "sas_result", participantId, matched });
     if (matched) {
       if (peer) peer.sasOk = true;
+      this.sasRounds.confirm(participantId);
       const held = this.heldChat.get(participantId) ?? [];
       this.heldChat.delete(participantId);
       for (const m of held) void this.onCtl(participantId, JSON.stringify({ t: "chat", id: m.id, text: m.text }));
