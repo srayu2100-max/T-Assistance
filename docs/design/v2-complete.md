@@ -443,6 +443,11 @@ Every new capability, request and message is **protocol 3**.
   the page) and copied to the clipboard. It is not sent to the server, apart from a `invitation_copied` audit record with
   no content.
 
+**Update (owner decision, review L5):** the template is the short form. It holds the code, the expiry, the join link and four
+install steps, with download links only on the Talio site (`/download/agent-windows`, `/download/agent-mac`,
+`/download/agent-mac-intel`); `agent_download_url` and `downloadsUrl` are gone, and the join link must be on the Talio host.
+Languages: English, Thai and Lao (Thai or Lao first, English below). Q6 is moot.
+
 ### D15. What stays exactly as in v1 and the integration
 
 The two gates (server ceiling and the employee's or the device's local cap) stay. So do authorise-and-audit before every

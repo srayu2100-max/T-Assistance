@@ -1,18 +1,29 @@
 import { sanitizeForDisplay } from "./sanitize.js";
 
 /**
- * The e-mail invitation for an attended session (docs/design/v2-complete.md D16). One template, shared by Talio's
- * function (which mails it) and the page (which copies it), so both produce the same text. Pure: no I/O, no clock,
- * no locale lookups (the expiry is formatted by hand from Intl parts so it is the same on every machine).
+ * The e-mail invitation for an attended session (docs/design/v2-complete.md D16, owner decision in section ME).
+ * One template, shared by Talio's function (which mails it) and the page (which copies it), so both produce the same
+ * text. Pure: no I/O, no clock, no locale lookups.
  *
- * Nothing in the text grants access: the code only lets the employee join. The join link carries the tenant but
- * never the code, so a forwarded link alone does nothing.
+ * SHORT on purpose: the code and the join link, then 4 install steps. Download links are Talio's own
+ * (`talioenterprisesuite.cloud/download/...`), never GitHub, and the join link must be on the Talio host too.
+ * Nothing in the text grants access: the code only lets the employee join. The join link carries the tenant but never
+ * the code, so a forwarded link alone does nothing.
  */
 
-export type InviteLang = "en" | "th";
+/** The only host the join link may use (a subdomain of it is accepted). */
+export const INVITE_HOST = "talioenterprisesuite.cloud";
+/** The download links in every invitation. Fixed here, never taken from a setting. */
+export const INVITE_DOWNLOADS = {
+  windows: `https://${INVITE_HOST}/download/agent-windows`,
+  mac: `https://${INVITE_HOST}/download/agent-mac`,
+  macIntel: `https://${INVITE_HOST}/download/agent-mac-intel`,
+} as const;
+
+/** `lo` is Lao; `la` is accepted as the same language (Talio's page code). The English text always follows th and lo. */
+export type InviteLang = "en" | "th" | "lo" | "la";
 
 export interface InviteInput {
-  /** Language of the technician's page; the English text always follows. */
   lang: InviteLang;
   /** From the sign-in record, never typed. */
   technicianName: string;
@@ -25,12 +36,8 @@ export interface InviteInput {
   expiresAt: string;
   /** IANA time zone of the company, for the expiry line. */
   timeZone: string;
-  /** `https://<talio>/help.html#t=<tenant>`; must not contain the code. */
+  /** `https://talioenterprisesuite.cloud/help.html#t=<tenant>`; must be on the Talio host and must not contain the code. */
   joinUrl: string;
-  /** Talio's own Downloads page (`releases.latest`). Always shown. */
-  downloadsUrl: string;
-  /** The `agent_download_url` setting (Q6); shown when present. */
-  agentDownloadUrl?: string | null;
 }
 
 export class InviteTextError extends Error {}
@@ -41,7 +48,7 @@ export function groupCode(code: string): string {
   return `${code.slice(0, 3)} ${code.slice(3, 6)} ${code.slice(6)}`;
 }
 
-/** `2026-12-12 14:30 (Asia/Bangkok)`; never throws: an unknown zone falls back to UTC and says so. */
+/** `2026-12-12 14:30 (Asia/Bangkok)`; never throws on the zone: an unknown zone falls back to UTC and says so. */
 export function formatInviteExpiry(iso: string, timeZone: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) throw new InviteTextError("bad expiry time");
@@ -65,16 +72,41 @@ export function formatInviteExpiry(iso: string, timeZone: string): string {
   }
 }
 
-function safeUrl(u: string, field: string, code: string): string {
+function decodeAll(v: string): string {
+  let cur = v;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const next = decodeURIComponent(cur);
+      if (next === cur) break;
+      cur = next;
+    } catch {
+      break;
+    }
+  }
+  return cur;
+}
+
+/** True when the code appears in the text as nine digits, grouped, or split by common separators or URL escapes. */
+function containsCode(text: string, code: string): boolean {
+  const decoded = decodeAll(text);
+  const joined = decoded.replace(/(?<=\d)[\s\-._+/,:;](?=\d)/g, "");
+  return joined.includes(code) || decoded.includes(code);
+}
+
+/** The join link: https, on the Talio host, no credentials or port, no code in any form. */
+function safeJoinUrl(u: string, code: string): string {
   let url: URL;
   try {
     url = new URL(u);
   } catch {
-    throw new InviteTextError(`${field} is not a URL`);
+    throw new InviteTextError("joinUrl is not a URL");
   }
-  if (url.protocol !== "https:") throw new InviteTextError(`${field} must be https`);
-  if (/[\s<>"]/.test(u) || u.length > 500) throw new InviteTextError(`${field} is not acceptable`);
-  if (u.includes(code)) throw new InviteTextError(`${field} must not contain the code`);
+  if (url.protocol !== "https:") throw new InviteTextError("joinUrl must be https");
+  if (/[\s<>"]/.test(u) || u.length > 500) throw new InviteTextError("joinUrl is not acceptable");
+  if (url.username || url.password || url.port) throw new InviteTextError("joinUrl is not acceptable");
+  const host = url.hostname.toLowerCase();
+  if (host !== INVITE_HOST && !host.endsWith(`.${INVITE_HOST}`)) throw new InviteTextError("joinUrl must be on the Talio site");
+  if (containsCode(u, code)) throw new InviteTextError("joinUrl must not contain the code");
   return url.toString();
 }
 
@@ -83,76 +115,82 @@ interface Strings {
   intro: (name: string, account: string, company: string) => string;
   codeLabel: string;
   expiresLabel: string;
-  stepsTitle: string;
-  steps: [string, string, string];
   joinLabel: string;
-  downloadsLabel: string;
-  agentLabel: string;
+  stepsTitle: string;
+  step1: string;
+  step2: string;
+  step3: string;
+  step4: string;
   safety: string;
 }
 
-const STRINGS: Record<InviteLang, Strings> = {
+const STRINGS: Record<"en" | "th" | "lo", Strings> = {
   en: {
     subject: (company) => `IT support: your help code (${company})`,
-    intro: (name, account, company) =>
-      `${name} (${account}, ${company}) from IT would like to help you with your computer.`,
+    intro: (name, account, company) => `${name} (${account}, ${company}) from IT would like to help you with your computer.`,
     codeLabel: "Your help code",
     expiresLabel: "Valid until",
-    stepsTitle: "What to do:",
-    steps: [
-      "1. Open the join link below, or start the T-Assistance Agent on your computer.",
-      "2. Type the help code above when it asks for it.",
-      "3. Check that the name on the screen is the person who contacted you, and decide what they may do.",
-    ],
-    joinLabel: "Join link (you still type the code)",
-    downloadsLabel: "Download the T-Assistance Agent (company downloads page)",
-    agentLabel: "Other download location",
-    safety:
-      "IT will never ask you to install other remote tools. You decide what the technician may do, and you check the security code they read to you. If you did not expect this, do not continue and call IT.",
+    joinLabel: "Join link",
+    stepsTitle: "How to join:",
+    step1: "1. Download T-Assistance Agent:",
+    step2: "2. Install it and open it.",
+    step3: "3. Open the join link above and type the help code.",
+    step4: "4. Check the technician's name on the screen before you allow anything.",
+    safety: "IT will never ask you to install other remote tools. If you did not expect this, do not continue and call IT.",
   },
   th: {
     subject: (company) => `IT Support: รหัสขอความช่วยเหลือของคุณ (${company})`,
-    intro: (name, account, company) =>
-      `${name} (${account}, ${company}) จากฝ่ายไอทีต้องการช่วยแก้ปัญหาคอมพิวเตอร์ของคุณ`,
+    intro: (name, account, company) => `${name} (${account}, ${company}) จากฝ่ายไอทีต้องการช่วยแก้ปัญหาคอมพิวเตอร์ของคุณ`,
     codeLabel: "รหัสขอความช่วยเหลือของคุณ",
     expiresLabel: "ใช้ได้ถึง",
-    stepsTitle: "สิ่งที่ต้องทำ:",
-    steps: [
-      "1. เปิดลิงก์เข้าร่วมด้านล่าง หรือเปิดโปรแกรม T-Assistance Agent บนคอมพิวเตอร์ของคุณ",
-      "2. พิมพ์รหัสด้านบนเมื่อระบบถาม",
-      "3. ตรวจสอบว่าชื่อที่แสดงบนหน้าจอเป็นบุคคลที่ติดต่อคุณจริง แล้วเลือกว่าจะอนุญาตให้ทำอะไรได้บ้าง",
-    ],
-    joinLabel: "ลิงก์เข้าร่วม (คุณยังต้องพิมพ์รหัสเอง)",
-    downloadsLabel: "ดาวน์โหลด T-Assistance Agent (หน้าดาวน์โหลดของบริษัท)",
-    agentLabel: "แหล่งดาวน์โหลดอื่น",
-    safety:
-      "ฝ่ายไอทีจะไม่ขอให้คุณติดตั้งโปรแกรมควบคุมระยะไกลอื่น คุณเป็นผู้กำหนดว่าช่างเทคนิคทำอะไรได้บ้าง และคุณต้องตรวจสอบรหัสความปลอดภัยที่เขาอ่านให้คุณฟัง หากคุณไม่ได้คาดว่าจะมีการติดต่อนี้ อย่าดำเนินการต่อและโทรหาฝ่ายไอที",
+    joinLabel: "ลิงก์เข้าร่วม",
+    stepsTitle: "วิธีเข้าร่วม:",
+    step1: "1. ดาวน์โหลด T-Assistance Agent:",
+    step2: "2. ติดตั้งและเปิดโปรแกรม",
+    step3: "3. เปิดลิงก์เข้าร่วมด้านบน แล้วพิมพ์รหัส",
+    step4: "4. ตรวจสอบชื่อช่างเทคนิคบนหน้าจอก่อนอนุญาตสิ่งใด",
+    safety: "ฝ่ายไอทีจะไม่ขอให้คุณติดตั้งโปรแกรมควบคุมระยะไกลอื่น หากคุณไม่ได้คาดว่าจะมีการติดต่อนี้ อย่าดำเนินการต่อและโทรหาฝ่ายไอที",
+  },
+  lo: {
+    subject: (company) => `IT Support: ລະຫັດຂໍຄວາມຊ່ວຍເຫຼືອຂອງທ່ານ (${company})`,
+    intro: (name, account, company) => `${name} (${account}, ${company}) ຈາກຝ່າຍໄອທີ ຕ້ອງການຊ່ວຍແກ້ໄຂບັນຫາຄອມພິວເຕີຂອງທ່ານ`,
+    codeLabel: "ລະຫັດຂໍຄວາມຊ່ວຍເຫຼືອຂອງທ່ານ",
+    expiresLabel: "ໃຊ້ໄດ້ເຖິງ",
+    joinLabel: "ລິ້ງເຂົ້າຮ່ວມ",
+    stepsTitle: "ວິທີເຂົ້າຮ່ວມ:",
+    step1: "1. ດາວໂຫຼດ T-Assistance Agent:",
+    step2: "2. ຕິດຕັ້ງ ແລ້ວເປີດໂປຣແກຣມ",
+    step3: "3. ເປີດລິ້ງເຂົ້າຮ່ວມຂ້າງເທິງ ແລ້ວພິມລະຫັດ",
+    step4: "4. ກວດຊື່ຊ່າງເທັກນິກໃນໜ້າຈໍ ກ່ອນອະນຸຍາດສິ່ງໃດ",
+    safety: "ຝ່າຍໄອທີຈະບໍ່ຂໍໃຫ້ທ່ານຕິດຕັ້ງໂປຣແກຣມຄວບຄຸມທາງໄກອື່ນ. ຖ້າທ່ານບໍ່ໄດ້ຄາດວ່າຈະມີການຕິດຕໍ່ນີ້ ຢ່າດຳເນີນການຕໍ່ ແລະ ໂທຫາຝ່າຍໄອທີ",
   },
 };
 
-function one(lang: InviteLang, f: { name: string; account: string; company: string; code: string; expiry: string; join: string; downloads: string; agent: string | null }): string {
-  const s = STRINGS[lang];
-  const lines = [
+function one(
+  s: Strings,
+  f: { name: string; account: string; company: string; code: string; expiry: string; join: string },
+): string {
+  return [
     s.intro(f.name, f.account, f.company),
     "",
     `${s.codeLabel}: ${f.code}`,
     `${s.expiresLabel}: ${f.expiry}`,
+    `${s.joinLabel}: ${f.join}`,
     "",
     s.stepsTitle,
-    ...s.steps,
+    s.step1,
+    `   Windows: ${INVITE_DOWNLOADS.windows}`,
+    `   Mac (Apple): ${INVITE_DOWNLOADS.mac}`,
+    `   Mac (Intel): ${INVITE_DOWNLOADS.macIntel}`,
+    s.step2,
+    s.step3,
+    s.step4,
     "",
-    `${s.joinLabel}:`,
-    f.join,
-    "",
-    `${s.downloadsLabel}:`,
-    f.downloads,
-  ];
-  if (f.agent) lines.push("", `${s.agentLabel}:`, f.agent);
-  lines.push("", s.safety);
-  return lines.join("\n");
+    s.safety,
+  ].join("\n");
 }
 
-/** Every value is sanitised and the URLs are checked, so a technician's name can never break out of the text. */
+/** Every value is sanitised and the join link is checked, so a technician's name can never break out of the text. */
 export function buildInviteText(input: InviteInput): { subject: string; text: string } {
   const code = input.code;
   const grouped = groupCode(code);
@@ -163,13 +201,12 @@ export function buildInviteText(input: InviteInput): { subject: string; text: st
     company: clean(input.company, 100),
     code: grouped,
     expiry: formatInviteExpiry(input.expiresAt, input.timeZone),
-    join: safeUrl(input.joinUrl, "joinUrl", code),
-    downloads: safeUrl(input.downloadsUrl, "downloadsUrl", code),
-    agent: input.agentDownloadUrl ? safeUrl(input.agentDownloadUrl, "agentDownloadUrl", code) : null,
+    join: safeJoinUrl(input.joinUrl, code),
   };
   if (!f.name || !f.account || !f.company) throw new InviteTextError("technician name, account and company are required");
-  const langs: InviteLang[] = input.lang === "th" ? ["th", "en"] : ["en"];
+  const first = input.lang === "la" ? "lo" : input.lang;
+  const langs: Array<"en" | "th" | "lo"> = first === "en" ? ["en"] : [first, "en"];
   const subject = langs.map((l) => STRINGS[l].subject(f.company)).join(" / ").slice(0, 200);
-  const text = langs.map((l) => one(l, f)).join("\n\n----------------------------------------\n\n");
+  const text = langs.map((l) => one(STRINGS[l], f)).join("\n\n----------------------------------------\n\n");
   return { subject, text };
 }
