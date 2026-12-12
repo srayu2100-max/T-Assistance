@@ -140,7 +140,7 @@ The owner's flow is "open the downloaded file". A zip opened in Explorer does no
   1. reads its own package trailer and checks the payload's SHA-256;
   2. extracts the payload once to `%LOCALAPPDATA%\T-Assistance\Agent\<version>-<sha8>\`, writing a `.complete` marker
      last; an incomplete folder is extracted again;
-  3. if a `TAJOIN01` trailer is present, writes the JSON to `%LOCALAPPDATA%\T-Assistance\pending-join.json` (user-only
+  3. if a `TAJOIN01` trailer is present, writes the JSON to `%LOCALAPPDATA%\T-Assistance\pending-join-<16 hex>.json` (a file of its own per download; its name goes to the agent in the environment variable `TA_PENDING_JOIN`, never in argv; review L2. An older launcher wrote the shared `pending-join.json`, which the agent still reads when the variable is absent) (user-only
      folder);
   4. runs `node.exe app\main.mjs` in **its own console window** (title "T-Assistance Agent"), waits, and returns its exit
      code.
@@ -174,7 +174,7 @@ The owner's flow is "open the downloaded file". A zip opened in Explorer does no
 
 ### D-W6. What the agent does on first start
 
-1. **Find a ticket.** The agent reads `<Resources>/join.json` (Mac bundle) or `<userdata>/pending-join.json` (written by
+1. **Find a ticket.** The agent reads `<Resources>/join.json` (Mac bundle) or `<userdata>/pending-join-<16 hex>.json` (named by `TA_PENDING_JOIN`) (written by
    the Windows launcher).
    - Schema: strict `{ v: 1, link: /^[A-Za-z0-9_-]{43}$/ }`, ≤ 512 bytes.
    - A malformed file is ignored, with a local log line (never the token).
@@ -185,7 +185,7 @@ The owner's flow is "open the downloaded file". A zip opened in Explorer does no
    "Connecting to IT…".
 4. **Outcome:**
    - **Success:** the agent stores `tenant` from the answer in `state.json`, for a later code prompt. It adds the hash to
-     `usedLinks` and deletes `pending-join.json`. It shows "Connected to IT (Riverside Hotel). Waiting for Somchai P. to
+     `usedLinks` and deletes its pending file. It shows "Connected to IT (Riverside Hotel). Waiting for Somchai P. to
      start." Then **consent and the security code exactly as today**.
    - **404** (used, expired, revoked or unknown): the agent records the hash, deletes the pending file, and shows "This
      download link was already used or has expired. Ask IT for a new one, or go to talioenterprisesuite.cloud/help."

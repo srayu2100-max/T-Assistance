@@ -100,7 +100,15 @@ pub fn verify_payload(payload: &[u8], expected: &[u8; 32]) -> Result<(), Error> 
 pub fn extract_dir(local_app_data: &Path, version: &str, sha: &[u8; 32]) -> PathBuf {
     local_app_data.join("T-Assistance").join("Agent").join(format!("{}-{}", version, hex8(sha)))
 }
-pub fn pending_join_path(local_app_data: &Path) -> PathBuf { local_app_data.join("T-Assistance").join("pending-join.json") }
+/// Review L2: every download hands over its own file, `pending-join-<16 hex>.json`, and tells the agent its name in `TA_PENDING_JOIN`
+/// (an environment variable, never a command-line argument). Two downloads opened at once cannot overwrite each other's ticket.
+pub const PENDING_ENV: &str = "TA_PENDING_JOIN";
+pub fn pending_join_name(random: u64) -> String { format!("pending-join-{random:016x}.json") }
+pub fn valid_pending_name(n: &str) -> bool {
+    n.len() == "pending-join-".len() + 16 + ".json".len() && n.starts_with("pending-join-") && n.ends_with(".json")
+        && n["pending-join-".len()..n.len() - 5].bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+pub fn pending_join_path(local_app_data: &Path, name: &str) -> PathBuf { local_app_data.join("T-Assistance").join(name) }
 /// An unpacked folder is trusted only when its last file, the marker, exists; otherwise it is unpacked again.
 pub fn needs_extract(dir: &Path) -> bool { !dir.join(COMPLETE_MARKER).is_file() }
 
@@ -110,11 +118,8 @@ pub fn valid_ticket(b: &[u8]) -> bool {
     b.len() == P.len() + 43 + 2 && b.starts_with(P) && b.ends_with(b"\"}") && b[P.len()..P.len() + 43].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_')
 }
 
-/// `whoami /groups` of an elevated token lists the High or System mandatory level (the same check the agent makes).
-pub fn is_elevated(whoami_groups: &str) -> bool {
-    let t = whoami_groups.to_ascii_lowercase();
-    t.contains("high mandatory level") || t.contains("system mandatory level")
-}
+/// `TOKEN_ELEVATION.TokenIsElevated` of the process token: any value but 0 means elevated (review M1: no child process is started for this).
+pub fn is_elevated(token_is_elevated: u32) -> bool { token_is_elevated != 0 }
 
 // ------------------------------------------------------------------ zip
 #[derive(Debug, Clone, PartialEq, Eq)]

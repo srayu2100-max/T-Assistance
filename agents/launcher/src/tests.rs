@@ -176,8 +176,20 @@ fn the_extract_path_is_under_local_app_data() {
     assert!(p.to_string_lossy().contains("T-Assistance"));
     assert!(p.file_name().unwrap().to_string_lossy().starts_with("0.1.0-"));
     assert_eq!(p.file_name().unwrap().to_string_lossy().len(), "0.1.0-".len() + 8);
-    assert!(pending_join_path(local).starts_with(local));
-    assert_eq!(pending_join_path(local).file_name().unwrap(), "pending-join.json");
+    let n = pending_join_name(0x0123_4567_89ab_cdef);
+    assert_eq!(n, "pending-join-0123456789abcdef.json");
+    assert!(valid_pending_name(&n));
+    assert!(pending_join_path(local, &n).starts_with(local));
+    assert_eq!(pending_join_path(local, &n).file_name().unwrap().to_string_lossy(), n);
+}
+#[test]
+fn every_download_gets_its_own_pending_file() {
+    assert_ne!(pending_join_name(1), pending_join_name(2));
+    assert!(valid_pending_name(&pending_join_name(0)) && valid_pending_name(&pending_join_name(u64::MAX)));
+    for bad in ["pending-join.json", "pending-join-0123456789abcde.json", "pending-join-0123456789abcdeff.json", "pending-join-0123456789ABCDEF.json", "pending-join-0123456789abcdeg.json",
+        "../pending-join-0123456789abcdef.json", "pending-join-0123456789abcdef.json.tmp", "pending-join-..\\abcdef012345.json", ""] {
+        assert!(!valid_pending_name(bad), "{bad}");
+    }
 }
 #[test]
 fn damaged_zips_are_refused_not_trusted() {
@@ -219,9 +231,10 @@ fn the_join_ticket_is_passed_on_only_in_its_exact_shape() {
 }
 #[test]
 fn an_elevated_token_is_recognised() {
-    assert!(is_elevated("Mandatory Label\\High Mandatory Level   Label  S-1-16-12288"));
-    assert!(is_elevated("Mandatory Label\\System Mandatory Level S-1-16-16384"));
-    assert!(!is_elevated("Mandatory Label\\Medium Mandatory Level S-1-16-8192"));
+    // TOKEN_ELEVATION.TokenIsElevated: 0 is a standard token, anything else is elevated (no child process such as whoami is started)
+    assert!(is_elevated(1));
+    assert!(is_elevated(0xFFFF_FFFF));
+    assert!(!is_elevated(0));
 }
 #[test]
 fn crc32_matches_the_known_value() { assert_eq!(crc32(b"123456789"), 0xCBF4_3926); }

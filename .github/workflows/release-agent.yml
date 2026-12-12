@@ -44,6 +44,9 @@ jobs:
           sudo apt-get install -y gcc-mingw-w64-x86-64
           rustup target add x86_64-pc-windows-gnu
           cargo build --release --locked --manifest-path agents/launcher/Cargo.toml --target x86_64-pc-windows-gnu
+      # Review M1: a DLL the exe imports statically is loaded before main, from the downloaded file's own folder first. Only KnownDLLs and API sets are allowed.
+      - name: Check the launcher's DLL imports
+        run: node scripts/check-pe-imports.mjs agents/launcher/target/x86_64-pc-windows-gnu/release/ta-launch.exe
       - name: Support packages (parts and per-release numbers)
         run: npm run package:agent -- --variant support --server-url "${{ vars.TASSIST_FUNCTION_URL }}" --launcher agents/launcher/target/x86_64-pc-windows-gnu/release/ta-launch.exe --out dist-support
       - name: Publish release

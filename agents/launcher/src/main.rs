@@ -23,10 +23,49 @@ fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
 }
 
+/// Review M1: the token of this process says whether it is elevated. Nothing is started by name (a `whoami.exe` planted next to a
+/// downloaded file would have been found first), so there is nothing to plant.
+#[cfg(windows)]
 fn elevated() -> Result<bool, String> {
-    if !cfg!(windows) { return Ok(false); }
-    let out = Command::new("whoami").arg("/groups").output().map_err(|e| format!("could not check your rights: {e}"))?;
-    Ok(is_elevated(&String::from_utf8_lossy(&out.stdout)))
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 { return Err("could not check your rights (OpenProcessToken)".into()); }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut got = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, &mut e as *mut TOKEN_ELEVATION as *mut core::ffi::c_void, std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut got);
+        CloseHandle(token);
+        if ok == 0 { return Err("could not check your rights (GetTokenInformation)".into()); }
+        Ok(is_elevated(e.TokenIsElevated))
+    }
+}
+#[cfg(not(windows))]
+fn elevated() -> Result<bool, String> { Ok(false) }
+
+/// Review M1: from here on only System32 is searched for a DLL that is loaded later (never the folder the file was downloaded to).
+/// The DLLs the exe imports statically are loaded before main: scripts/check-pe-imports.mjs checks that they are all KnownDLLs.
+#[cfg(windows)]
+fn lock_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+#[cfg(not(windows))]
+fn lock_dll_search() {}
+
+/// A name for this download's pending-join file. It only has to be different for every download (create_new settles a tie), not secret, so it is
+/// the SHA-256 of the time, the process id and an address; std's random hasher is avoided on purpose, because on Windows it pulls in one more DLL
+/// (bcryptprimitives.dll) that is not a KnownDLL.
+fn random_u64() -> u64 {
+    let marker = 0u8;
+    let mut seed = Vec::new();
+    seed.extend_from_slice(&std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0).to_le_bytes());
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    seed.extend_from_slice(&(&marker as *const u8 as usize).to_le_bytes());
+    seed.extend_from_slice(&std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into_bytes());
+    let h = sha256_of(&seed);
+    u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]])
 }
 
 #[cfg(windows)]
@@ -38,6 +77,7 @@ fn set_title() {
 fn set_title() {}
 
 fn run() -> Result<i32, String> {
+    lock_dll_search();
     // 1. never as administrator (the agent refuses too, design 6.4 item 21)
     match elevated() {
         Ok(false) => {}
@@ -66,19 +106,31 @@ fn run() -> Result<i32, String> {
     }
     drop(payload);
     // 4. hand the one-time join ticket to the agent (only its exact shape is passed on)
+    let mut pending: Option<String> = None;
     if let Some(j) = &t.join {
         if valid_ticket(j) {
-            let p = pending_join_path(&lad);
-            if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
-            let tmp = p.with_extension("json.tmp");
-            File::create(&tmp).and_then(|mut x| x.write_all(j)).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+            // L2: a file of its own per download; create_new never replaces another download's ticket
+            let mut written = None;
+            for _ in 0..8 {
+                let name = pending_join_name(random_u64());
+                let p = pending_join_path(&lad, &name);
+                if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                    Ok(mut x) => { x.write_all(j).map_err(|e| e.to_string())?; written = Some(name); break; }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            pending = Some(written.ok_or("could not write the join ticket")?);
         }
     }
     // 5. run the agent in this console window and return its exit code
     set_title();
     let node = if cfg!(windows) { dir.join("node").join("node.exe") } else { dir.join("node").join("node") };
-    let status = Command::new(&node).arg(dir.join("app").join("main.mjs")).current_dir(&dir).status()
+    let mut cmd = Command::new(&node);
+    cmd.arg(dir.join("app").join("main.mjs")).current_dir(&dir).env_remove(PENDING_ENV);
+    if let Some(n) = &pending { cmd.env(PENDING_ENV, n); }   // the file's name, not the token
+    let status = cmd.status()
         .map_err(|e| format!("cannot start the support app ({}): {e}", node.display()))?;
     Ok(status.code().unwrap_or(1))
 }

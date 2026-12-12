@@ -1,0 +1,4 @@
+# Review M1: the gnu build must not import libgcc_s_seh-1.dll or libwinpthread-1.dll (a DLL next to the downloaded file would be loaded first).
+# scripts/check-pe-imports.mjs checks the release exe's import table in CI.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-static-libgcc", "-C", "link-arg=-static"]
