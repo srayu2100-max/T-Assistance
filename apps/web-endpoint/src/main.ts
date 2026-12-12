@@ -2,6 +2,7 @@ import type { Capability } from "@t-assistance/protocol";
 import "./style.css";
 import { JoinFailure, WebEndpoint, type ApprovalRequest } from "./endpoint.js";
 import { promptText } from "./model.js";
+import { DOWNLOAD_PATH, detectOs, groupCode, helpLookup } from "./help-lookup.js";
 
 /**
  * View-and-chat web endpoint: the no-install fallback an employee opens in a desktop browser.
@@ -26,14 +27,16 @@ banner.append(bannerText, stopBtn);
 document.body.prepend(banner);
 
 // Talio hosting (T1): the page names its function in <meta name="ta-function"> (set when the page is built, so a link cannot point
-// it at another server) and the company's tenant key arrives in the address after the #: help.html#t=<16 characters>.
+// it at another server). The company's tenant key arrives in the address after the #: help.html#t=<16 characters> (old links, bookmarks).
+// Without it (the short address /help) the page starts with the CODE step: the typed code, sent in the request body, tells the
+// function which company it belongs to (docs/design/v2-ways-to-help.md D-W1).
 const fn = document.querySelector('meta[name="ta-function"]')?.getAttribute("content") ?? "";
-const tenant = /^#?t=([A-Za-z2-7]{16})$/.exec(location.hash)?.[1];
-if (fn && !tenant) {
-  app.textContent = "This help link is incomplete. Ask IT for the link again.";
-  throw new Error("missing tenant key");
+const hashTenant = /^#?t=([A-Za-z2-7]{16})$/.exec(location.hash)?.[1];
+const codeFirst = !!fn && !hashTenant;
+let ep: WebEndpoint = makeEndpoint(hashTenant);
+function makeEndpoint(tenant?: string): WebEndpoint {
+  return new WebEndpoint({ baseUrl: fn.replace(/\/+$/, ""), ...(fn && tenant ? { tenant } : {}), fetchFn: fetch.bind(window), WebSocketCtor: WebSocket, RTCPeerConnection });
 }
-const ep = new WebEndpoint({ baseUrl: fn.replace(/\/+$/, ""), ...(fn ? { tenant } : {}), fetchFn: fetch.bind(window), WebSocketCtor: WebSocket, RTCPeerConnection });
 
 const status = el("p", { role: "status", class: "muted" });
 const prompts = el("div");
@@ -113,6 +116,7 @@ function showSas(participantId: string, name: string): void {
   prompts.append(box);
 }
 
+function listen(): void {
 ep.on((e) => {
   switch (e.type) {
     case "change":
@@ -140,26 +144,85 @@ ep.on((e) => {
       break;
   }
 });
+}
+listen();
 
 const form = el("form", { id: "join" });
-const code = el("input", { id: "code", name: "code", type: "text", inputMode: "numeric", autocomplete: "off", required: true });
+const code = el("input", { id: "code", name: "code", type: "text", inputMode: "numeric", autocomplete: "off", required: true, ...(codeFirst ? { placeholder: "123 456 789", maxLength: 16 } : {}) });
 const go = el("button", { type: "submit", class: "primary", textContent: "Continue" });
-form.append(el("label", { htmlFor: "code" }, "Enter the code from your technician "), code, " ", go);
+form.append(el("label", { htmlFor: "code" }, codeFirst ? "Type the help code IT gave you " : "Enter the code from your technician "), code, " ", go);
+
+/** Starts the browser screen-share path: the same join as before, with the code and the company key. */
+async function joinInBrowser(codeText: string): Promise<void> {
+  const { technician } = await ep.join(codeText);
+  form.hidden = true;
+  status.textContent = `Connecting you with ${technician.displayName}. Nothing is shared until you say so.`;
+  await ep.connect();
+  chat.hidden = false;
+  endBtn.hidden = false;
+}
+
+const found = el("div", { id: "found" });
+found.hidden = true;
+const SYSTEM_NAME = { win: "Windows", mac: "Mac" } as const;
+const FIRST_OPEN = { win: "First time only: Windows may say \u201CProtect your PC\u201D. Click More info, then Run anyway.", mac: "First time only: System Settings \u203A Privacy & Security \u203A Open Anyway." } as const;
+/** The answer step: who is waiting, ONE download button, the "already have it" hint and the no-install choice. */
+function showFound(f: { tenant: string; company: string; technician: { displayName: string; account?: string } }, typed: string): void {
+  form.hidden = true;
+  status.textContent = "";
+  const os = detectOs({ userAgent: navigator.userAgent, platform: navigator.platform, userAgentData: (navigator as { userAgentData?: { platform?: string } }).userAgentData });
+  const who = el("div", { class: "card", id: "who" });
+  who.append(el("h2", {}, `${f.technician.displayName} from IT is ready to help you`));
+  if (f.technician.account) who.append(el("div", {}, `Talio account: ${f.technician.account}`));
+  who.append(el("div", {}, `Company: ${f.company}`));
+  who.append(el("p", { class: "muted" }, "Check that this is the person who called you. Nothing is shared until you say so."));
+  const dl = el("div", { class: "card", id: "dl" });
+  if (os === "other") {
+    dl.append(el("h2", {}, "Open this page on the computer that needs help"));
+    dl.append(el("div", { class: "row" }, el("a", { class: "btn primary", id: "dlWin", href: DOWNLOAD_PATH.win }, "Download support app for Windows"), el("a", { class: "btn", id: "dlMac", href: DOWNLOAD_PATH.mac }, "Download support app for Mac")));
+  } else {
+    const other = os === "win" ? "mac" : "win";
+    const main = el("a", { class: "btn primary", id: "dlMain", href: DOWNLOAD_PATH[os] }, "Download support app");
+    main.setAttribute("data-os", os);
+    dl.append(el("div", { class: "row" }, main));
+    dl.append(el("p", { class: "muted" }, `For ${SYSTEM_NAME[os]}. `, el("a", { id: "dlOther", href: DOWNLOAD_PATH[other] }, `Other system: ${SYSTEM_NAME[other]}`)));
+    dl.append(el("p", { class: "muted", id: "firstOpen" }, FIRST_OPEN[os]));
+  }
+  dl.append(el("p", { id: "haveApp" }, "Already have the app? Open it and type the code ", el("b", { class: "sas", id: "codeShown" }, groupCode(typed)), "."));
+  const alt = el("div", { class: "card", id: "noInstall" });
+  const share = el("button", { type: "button", id: "browserShare", textContent: "Share your screen in the browser instead" });
+  alt.append(el("p", {}, "Cannot install apps? ", share));
+  share.onclick = async () => {
+    share.disabled = true;
+    ep = makeEndpoint(f.tenant);
+    listen();
+    status.textContent = "Joining...";
+    try { await joinInBrowser(typed); found.hidden = true; } catch (err) {
+      status.textContent = err instanceof JoinFailure ? err.message : "Something went wrong. Try again.";
+      share.disabled = false;
+    }
+  };
+  found.replaceChildren(who, dl, alt);
+  found.hidden = false;
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   go.disabled = true;
-  status.textContent = "Joining...";
+  status.textContent = codeFirst ? "Checking the code..." : "Joining...";
   try {
-    const { technician } = await ep.join(code.value);
-    form.hidden = true;
-    status.textContent = `Connecting you with ${technician.displayName}. Nothing is shared until you say so.`;
-    await ep.connect();
-    chat.hidden = false;
-    endBtn.hidden = false;
+    if (codeFirst) {
+      const r = await helpLookup(fetch.bind(window), fn, code.value);
+      if (!r.ok) { status.textContent = r.message; go.disabled = false; return; }
+      status.textContent = "";
+      showFound(r.found, code.value);
+      return;
+    }
+    await joinInBrowser(code.value);
   } catch (err) {
     status.textContent = err instanceof JoinFailure ? err.message : "Something went wrong. Try again.";
     go.disabled = false;
   }
 });
 
-app.append(el("h1", {}, "Get help from IT"), form, status, prompts, chat, endBtn);
+app.append(el("div", { class: "brand" }, "T-Assistance"), el("h1", {}, "Get help from IT"), form, status, found, prompts, chat, endBtn);
