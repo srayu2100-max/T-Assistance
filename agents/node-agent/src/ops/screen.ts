@@ -85,6 +85,7 @@ export class ScreenService {
   private control?: Control;
   private starting = false;
   private bannerShown = false;
+  private controlStarting = false;
   private bannerUp = false;
   private pendingStopReason?: StopReason;
   private readonly waiters = new Set<Waiter>();
@@ -361,7 +362,16 @@ export class ScreenService {
     const g = this.h.policy.mayPerform(pid, "control");
     if (!g.ok) return this.denied(pid, "control", g.code, id);
     if (this.stream?.pid !== pid) return this.err(pid, "not_granted", id, "Start the screen view first");
-    if (this.control) return this.err(pid, "busy", id);
+    if (this.control || this.controlStarting) return this.err(pid, "busy", id);
+    this.controlStarting = true;
+    try {
+      await this.controlStart2(pid, id);
+    } finally {
+      this.controlStarting = false;
+    }
+  }
+
+  private async controlStart2(pid: string, id: string): Promise<void> {
     const opId = randomUUID();
     const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "control", op: "input.control", summary: { op: "input.control" } });
     if (!auth.ok) return this.denied(pid, "control", auth.code, id);
@@ -370,12 +380,20 @@ export class ScreenService {
       this.h.opResult(opId, "failed", { errorCode: g2.ok ? "busy" : g2.code });
       return this.denied(pid, "control", g2.ok ? "busy" : g2.code, id);
     }
+    // The employee must be told "controlling" before the first event can act: no input is accepted until the helper
+    // confirms the banner with that text (review L2).
+    const told = await this.showBanner(pid, "controlling");
+    const g3 = this.h.policy.mayPerform(pid, "control");
+    if (!told || !g3.ok || this.stream?.pid !== pid || this.control) {
+      const code = !told ? "helper_unavailable" : g3.ok ? "busy" : g3.code;
+      this.h.opResult(opId, "failed", { errorCode: code });
+      if (!told && this.stream?.pid === pid) void this.showBanner(pid, "viewing");
+      return this.denied(pid, "control", code as ErrorCode, id);
+    }
     const gate = new InputGate({ send: (ev) => this.toHelper({ t: "input", event: ev as InputEvent }) });
     this.control = { pid, id, opId, startedAt: this.now(), gate };
     this.h.log.append({ type: "control_started", participantId: pid, outcome: "success" });
     this.h.sendCtl(pid, { t: "control.started", id });
-    // The banner says "controlling" from now on.
-    void this.showBanner(pid, "controlling");
   }
 
   controlStop(pid: string, _id: string): void {

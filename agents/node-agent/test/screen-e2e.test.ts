@@ -171,6 +171,21 @@ describe("screen and input end to end (fake helper)", () => {
     expect(text).not.toContain('"x"');
   });
 
+  it("(L2) no input reaches the helper before the banner says controlling", async () => {
+    const s = await screenRig({ FAKE_HELPER_BANNER_DELAY_MS: "400" });
+    await s.rig.client.startScreen();
+    const started = s.rig.client.startControl();
+    // try to type while the banner update is still pending: the channel is not even there yet
+    await new Promise((r) => setTimeout(r, 150));
+    expect(s.rig.client.sendInput({ kind: "key", code: "KeyA", down: true })).toBe(false);
+    await started;
+    expect(s.fake.lines("input ")).toHaveLength(0);
+    const banners = s.fake.lines("banner ");
+    expect(banners.at(-1)).toContain("controlling");
+    s.rig.client.sendInput({ kind: "key", code: "KeyA", down: true });
+    await until(() => s.fake.lines("input ").length === 1, 3000, "key");
+  });
+
   it("(d2) control end releases keys that are still down", async () => {
     const s = await screenRig();
     await s.rig.client.startScreen();

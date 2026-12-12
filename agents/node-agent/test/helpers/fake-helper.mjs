@@ -98,8 +98,11 @@ if (process.argv[2] === "job") {
     if (mode === "crash") process.exit(3);
     if (msg.t === "displays") out(json({ t: "displays", list: [{ id: 0, name: "Fake display", width: 64, height: 64, primary: true }] }));
     else if (msg.t === "banner.show") {
+      // FAKE_HELPER_BANNER_DELAY_MS delays the confirmation of every banner update after the first one.
+      const delay = bannerUp ? Number(process.env.FAKE_HELPER_BANNER_DELAY_MS ?? 0) : 0;
       bannerUp = true;
-      if (mode !== "nobanner") out(json({ t: "banner.shown" }));
+      log(`banner ${JSON.stringify(msg.lines)}`);
+      if (mode !== "nobanner") setTimeout(() => out(json({ t: "banner.shown" })), delay);
     } else if (msg.t === "banner.hide") {
       bannerUp = false;
       stopCapture("requested");
