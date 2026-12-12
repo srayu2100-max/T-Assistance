@@ -228,3 +228,37 @@ small and does not weaken N1.
 | # | Sev | Where | Problem | Failure scenario | Required fix |
 | --- | --- | --- | --- | --- | --- |
 | V1 | Medium (functional; no security weakness) | `packages/protocol/src/limits.ts` (`sasRoundsPerSession: 3`); `agents/node-agent/src/session.ts:501-505`; `apps/console/src/live.ts:142-147` | The per-session budget of 3 rounds per participant is never replenished, even after the employee types the code correctly. Every peer drop makes the console reconnect automatically, because `maybeStartPeer` runs on each session snapshot. A round refused only as `too_fast` also counts as a mismatch. | Over an 8-hour session with ordinary connection drops (laptop sleep, Wi-Fi change, ICE failure), the 4th reconnection is reported to the employee as "someone may be intercepting". The 5th removes the technician or ends the owner's session. False interception alarms teach employees to ignore the real ones. | Replenish a participant's budget after a **successful** typed-code confirmation. This keeps the bound per verified connection, since every new budget costs the attacker a correct human confirmation it cannot fake. Alternatively, ask the employee on their own screen before granting more rounds. Do not count `too_fast` as a mismatch: just ignore that round. On the console, add a back-off of at least the minimum gap before reconnecting. Add a test: confirm the code, drop the peer, and check that a 4th round is answered. |
+
+---
+
+## Verification of V1 (commit a9e6ad9)
+
+Reviewer: advisor, 2026-12-12. Read-only: this section is my only change.
+
+**Test results I observed**
+
+| Check | Result |
+| --- | --- |
+| `npm test` | 30 files, **549 tests, all passed** |
+| `npm run typecheck` | exit 0 |
+| `npm run build` | exit 0 |
+
+**V1: confirmed fixed.**
+
+1. **Only the employee can trigger a refill.** `SasRoundLimiter.confirm()` has exactly two callers.
+   - Agent: `confirmSas` (`session.ts:596`) calls it only after the employee has typed digits locally through `ui.enterSas` and they exactly match the SAS of the live peer. A typed code for a superseded peer is discarded.
+   - Web endpoint: `confirmSas` (`endpoint.ts:409`) is reached only from the employee's button handler (`main.ts:101`), and only when the digits match `peer.sas`.
+
+   No signaling or data-channel message reaches either path. A compromised server could earn a refill only by producing a real 6-digit collision, and that is the event the bound already counts.
+
+2. **The refill is per participant.** The counters are keyed by participant id, and `confirm(pid)` clears only that participant's counters.
+
+3. **There is no path to unbounded unconfirmed rounds.** Each run of unconfirmed rounds is capped at 3, and running out counts as a mismatch. Two mismatches remove the participant (or end the owner's session). So every new budget costs either a genuine human confirmation or a new employee approval. The bound is about 3×10⁻⁶ per run of unconfirmed rounds.
+
+4. **Too-fast retries cannot dodge the count.** `take()` checks the session and window limits first. A `too_fast` round is still recorded in both counters, so it uses up budget, and no commitment is created for it. Retrying fast therefore uses up budget without giving the attacker anything.
+
+**Console back-off.** The console waits the minimum gap plus 250 ms before reconnecting. I checked this by reading the code; no automated test covers it, which is acceptable because the employee-side limiter is what enforces the bound.
+
+**New findings:** none.
+
+**Verdict:** ready to merge. N3 (the Windows process-tree gap) stays a documented known gap, which needs a manual Windows pass before any Windows rollout.
