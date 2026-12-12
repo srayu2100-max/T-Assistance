@@ -115,6 +115,7 @@ export const AUDIT_EVENT_TYPES = [
   "invitation_copied",
   "audit_exported",
   "seal_test_sent",
+  "help_lookup",
 ] as const;
 
 /** The single source for which capability an operation needs (used by the agent and both servers). */

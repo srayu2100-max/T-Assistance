@@ -345,7 +345,7 @@ describe("limits and audit names", () => {
       "device_key_verified", "device_key_pin_changed", "installer_created", "installer_revoked",
       "group_saved", "group_deleted", "grants_changed", "policy_changed",
       "help_requested", "queue_accepted", "queue_declined", "queue_transferred", "queue_expired",
-      "invitation_emailed", "invitation_copied", "audit_exported", "seal_test_sent",
+      "invitation_emailed", "invitation_copied", "audit_exported", "seal_test_sent", "help_lookup",
     ];
     for (const n of names) expect(AUDIT_EVENT_TYPES as readonly string[], n).toContain(n);
     expect(new Set(AUDIT_EVENT_TYPES).size).toBe(AUDIT_EVENT_TYPES.length);
