@@ -173,6 +173,16 @@ Many corporate networks block UDP. Production should offer TURN over TLS on port
 the same shared secret in `TURN_SHARED_SECRET`. See `infra/coturn/turnserver.conf.example` and
 `docker compose up coturn`. Without a relay, sessions work only where a direct connection is possible.
 
+## Downloadable agent packages (unsigned)
+
+`npm run package:agent` builds `dist-packages/T-Assistance-Agent-<version>-<platform>.zip` for `win-x64`, `mac-arm64`,
+`mac-x64` and `linux-x64`, plus `dist-packages/manifest.json` (version, platform, file, size, sha256). Each zip holds the
+agent bundled to plain JS with esbuild (no tsx), the official Node 22 runtime (downloaded from nodejs.org and checked against
+its SHASUMS256.txt), the node-datachannel prebuilt binary (the `@node-datachannel/<platform>` npm package), a Talio
+`agent.config.json` template, a launcher and a README.txt (SmartScreen / Gatekeeper steps, serverUrl and tenant). Needs
+network access, `zip` and `tar`. Use `--platform win-x64,linux-x64` to build a subset. The packages are not code-signed.
+The output and downloads are git-ignored.
+
 ## Audit log
 
 Every event in section 7 of the design is appended to `AUDIT_LOG_PATH`, each line chained to the

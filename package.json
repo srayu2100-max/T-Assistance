@@ -20,13 +20,15 @@
     "test": "vitest run",
     "dev:agent": "npm run dev --workspace @t-assistance/agent",
     "audit:verify": "npm run audit:verify --workspace @t-assistance/session-service --",
-    "e2e": "npm run test --workspace @t-assistance/e2e"
+    "e2e": "npm run test --workspace @t-assistance/e2e",
+    "package:agent": "node scripts/package-agent.mjs"
   },
   "engines": {
     "node": ">=22.12"
   },
   "devDependencies": {
     "typescript": "^5.6.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "esbuild": "^0.28.2"
   }
 }

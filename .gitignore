@@ -12,3 +12,6 @@ target/
 
 # Local data (for example the default audit log at services/session-service/data/audit.jsonl)
 data/
+
+# Built agent packages (scripts/package-agent.mjs)
+dist-packages/
