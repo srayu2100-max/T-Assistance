@@ -673,6 +673,8 @@ export const CtlEventSchema: z.ZodType<CtlEvent> = z.discriminatedUnion("t", [
     id: id(),
     hive: RegHiveSchema,
     path: regPath(),
+    seq: nonNegInt(),
+    last: z.boolean(),
     keys: z.array(z.string().max(LIMITS.regPathChars)).max(LIMITS.regListMaxKeys),
     values: z.array(RegValueSchema).max(LIMITS.regListMaxValues),
     truncated: z.boolean(),
@@ -680,6 +682,8 @@ export const CtlEventSchema: z.ZodType<CtlEvent> = z.discriminatedUnion("t", [
   so({
     t: z.literal("reg.search"),
     id: id(),
+    seq: nonNegInt(),
+    last: z.boolean(),
     hits: z.array(so({ path: regPath(), name: z.string().max(LIMITS.regPathChars).nullable() })).max(500),
     truncated: z.boolean(),
   }),

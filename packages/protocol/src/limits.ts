@@ -120,6 +120,7 @@ export const LIMITS = {
   helperStartTimeoutMs: 10_000,
   helperRestartsPerSession: 3,
   bannerConfirmTimeoutMs: 3_000,
+  // Count limits below bound a WHOLE listing; one message is bounded by bytes (packJsonParts in paging.ts).
   // file manager
   fsListMaxEntries: 5_000,
   fsListPartEntries: 500,

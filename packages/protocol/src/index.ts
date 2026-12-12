@@ -600,8 +600,8 @@ export type CtlEventV3 =
   | { t: "fs.roots"; id: string; roots: FsEntry[] }
   | { t: "fs.list"; id: string; path: string; seq: number; last: boolean; entries: FsEntry[]; truncated: boolean }
   | { t: "fs.done"; id: string; op: "rename" | "mkdir" | "delete"; path: string; trashed?: boolean }
-  | { t: "reg.list"; id: string; hive: RegHive; path: string; keys: string[]; values: RegValue[]; truncated: boolean }
-  | { t: "reg.search"; id: string; hits: Array<{ path: string; name: string | null }>; truncated: boolean }
+  | { t: "reg.list"; id: string; hive: RegHive; path: string; seq: number; last: boolean; keys: string[]; values: RegValue[]; truncated: boolean }
+  | { t: "reg.search"; id: string; seq: number; last: boolean; hits: Array<{ path: string; name: string | null }>; truncated: boolean }
   | { t: "reg.done"; id: string; backup: string };
 // File bytes travel on a separate reliable ordered channel labelled "file:<transferId>",
 // binary frames of at most LIMITS.fileChunkBytes. Push: console creates it after file.push.ready.
@@ -700,3 +700,4 @@ export * from "./talio.js";
 export * from "./screen.js";
 export * from "./device.js";
 export * from "./invite-text.js";
+export * from "./paging.js";
