@@ -1,0 +1,42 @@
+import { z } from "zod";
+import type { ClientToServer, ServerToClient } from "./index.js";
+import { ClientToServerSchema, DeviceKeySchema, EndpointInfoSchema, ServerToClientSchema, VerifiedTechnicianSchema, CapabilityListSchema } from "./schemas.js";
+import { LIMITS } from "./limits.js";
+
+/**
+ * The HTTP envelopes of the Talio transport (protocol 2; docs/t-assistance-integration.md section 5). The messages inside are the
+ * unchanged ClientToServer and ServerToClient messages.
+ */
+const so = z.strictObject;
+
+export const TaJoinRequestSchema = so({
+  code: z.string().min(1).max(32),
+  tenant: z.string().regex(/^[A-Za-z2-7]{16}$/),
+  protocol: z.literal(2),
+  endpoint: EndpointInfoSchema,
+  deviceKey: DeviceKeySchema,
+});
+export const TaJoinResponseSchema = so({
+  sessionId: z.string().min(1).max(LIMITS.idChars),
+  endpointToken: z.string().min(1).max(LIMITS.tokenChars),
+  technician: VerifiedTechnicianSchema,
+  requested: CapabilityListSchema,
+  protocol: z.number().int(),
+  pollUrl: z.string().url(),
+});
+export const TaPollRequestSchema = so({ after: z.number().int().nonnegative(), wait: z.boolean().optional() });
+export const TaPollResponseSchema = so({
+  msgs: z.array(so({ id: z.number().int().positive(), msg: ServerToClientSchema })).max(100),
+  next: z.number().int().nonnegative(),
+  live: z.boolean(),
+});
+export const TaSendRequestSchema = so({ msgs: z.array(ClientToServerSchema).max(20) });
+export const TaSendResponseSchema = so({
+  results: z.array(z.object({ ok: z.boolean(), code: z.string().optional(), message: z.string().optional(), result: z.unknown().optional() })),
+});
+/** The answer to an op_authorize travels in the send reply, as `results[i].result`. */
+export const TaOpAuthorizeResponseSchema = so({ type: z.literal("op_authorized"), opId: z.string(), ok: z.boolean(), reason: z.string().optional() });
+
+export type TaJoinRequest = z.infer<typeof TaJoinRequestSchema>;
+export type TaPollResponse = { msgs: Array<{ id: number; msg: ServerToClient }>; next: number; live: boolean };
+export type TaSendRequest = { msgs: ClientToServer[] };

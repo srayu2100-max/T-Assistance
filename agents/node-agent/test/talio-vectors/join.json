@@ -1,0 +1,39 @@
+{
+  "about": "The agent joins with the code, the tenant key and a device key. Reply fields: sessionId, endpointToken, technician (VerifiedTechnician), requested, protocol, pollUrl.",
+  "step": {
+    "action": "join",
+    "expect": {
+      "headers": {},
+      "bodyKeys": [
+        "code",
+        "tenant",
+        "protocol",
+        "endpoint",
+        "deviceKey"
+      ],
+      "tenantPattern": "^[A-Za-z2-7]{16}$",
+      "protocol": 2
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "sessionId": "8b29ad7c-0f8a-418d-b80e-5885cf62577b",
+        "endpointToken": "test-endpoint-token",
+        "technician": {
+          "displayName": "Anna Technician",
+          "teams": [
+            "it"
+          ],
+          "account": "anna",
+          "company": "Hotel One"
+        },
+        "requested": [
+          "view",
+          "chat"
+        ],
+        "protocol": 2,
+        "pollUrl": "https://example.invalid/functions/v1/talio-tassist"
+      }
+    }
+  }
+}

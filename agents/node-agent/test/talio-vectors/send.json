@@ -1,0 +1,50 @@
+{
+  "about": "Messages to the server are the unchanged ClientToServer messages, up to 20 per call; one result per message.",
+  "step": {
+    "action": "endpoint.send",
+    "expect": {
+      "headers": [
+        "authorization",
+        "x-ta-session",
+        "x-ta-counter",
+        "x-ta-proof"
+      ],
+      "bodyKeys": [
+        "msgs"
+      ],
+      "msgTypes": [
+        "commit",
+        "answer",
+        "ice",
+        "consent",
+        "sas_result",
+        "sas_reset",
+        "op_authorize",
+        "op_result",
+        "end"
+      ]
+    },
+    "request": {
+      "msgs": [
+        {
+          "type": "consent",
+          "participantId": "23e7b054-4eda-4794-a388-cae97f7875bc",
+          "granted": [
+            "view",
+            "chat"
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "results": [
+          {
+            "ok": true
+          }
+        ]
+      }
+    }
+  }
+}

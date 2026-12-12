@@ -79,6 +79,10 @@ export const VerifiedTechnicianSchema = so({
   email: text().optional(),
   department: text().optional(),
   teams: z.array(text()).max(50),
+  /** Protocol 2: the immutable account name at the company's directory (Talio username), shown on the approval prompt. */
+  account: text().optional(),
+  /** Protocol 2: the company the technician works for. */
+  company: text().optional(),
 });
 
 export const EndpointInfoSchema = so({

@@ -154,6 +154,8 @@ export class TerminalUi implements EmployeeUi {
     const name = this.s(t.displayName);
     this.write("");
     this.write(p.upgrade ? `=== ${name} asks for more access ===` : `=== ${name} wants to help you ===`);
+    if (t.account) this.write(`  Talio account: ${this.s(t.account)}`);
+    if (t.company) this.write(`  Company:    ${this.s(t.company)}`);
     if (t.email) this.write(`  Email:      ${this.s(t.email)}`);
     if (t.department) this.write(`  Department: ${this.s(t.department)}`);
     if (t.teams.length > 0) this.write(`  Teams:      ${t.teams.map((x) => this.s(x)).join(", ")}`);

@@ -1,0 +1,13 @@
+{
+  "about": "A bad proof is refused with 401 and the same body as any other endpoint failure; the agent must not retry it in a loop.",
+  "step": {
+    "action": "endpoint.poll",
+    "reply": {
+      "status": 401,
+      "body": {
+        "error": "unauthenticated",
+        "message": "The endpoint could not be verified"
+      }
+    }
+  }
+}

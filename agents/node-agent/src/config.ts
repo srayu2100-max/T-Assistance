@@ -15,6 +15,10 @@ export interface AgentConfig {
   dev: boolean;
   /** Base URL of the session service, e.g. https://support.example.internal */
   serverUrl: string;
+  /** `ws` (T-Assistance's own service) or `talio` (the talio-tassist function). */
+  transport: "ws" | "talio";
+  /** The company's tenant key; required with the talio transport. */
+  tenant?: string;
   requireSas: boolean;
   maxFileBytes: number;
   /** Absolute directory for received files; null = ~/Downloads/T-Assistance. */
@@ -81,7 +85,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     }
   }
   if (typeof file !== "object" || file === null || Array.isArray(file)) throw new ConfigError("agent.config.json must be an object");
-  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir"]);
+  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir", "transport", "tenant"]);
   for (const k of Object.keys(file)) if (!known.has(k)) throw new ConfigError(`unknown setting "${k}" in agent.config.json`);
 
   let serverUrl = typeof file.serverUrl === "string" ? file.serverUrl : "";
@@ -110,7 +114,14 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     if (!(dir === home || dir.startsWith(home + sep)) || dir === home) throw new ConfigError("downloadDir must be inside the user's home directory");
     downloadDir = dir;
   }
-  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), requireSas, maxFileBytes, downloadDir };
+  const transport = file.transport === undefined || file.transport === "ws" ? "ws" : file.transport === "talio" ? "talio" : null;
+  if (!transport) throw new ConfigError('transport must be "ws" or "talio"');
+  let tenant: string | undefined;
+  if (transport === "talio") {
+    if (typeof file.tenant !== "string" || !/^[A-Za-z2-7]{16}$/.test(file.tenant)) throw new ConfigError("tenant must be the company's 16 character key when transport is talio");
+    tenant = file.tenant;
+  } else if (file.tenant !== undefined) throw new ConfigError("tenant is only used with transport talio");
+  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir };
 }
 
 /** ws(s):// URL of the signaling endpoint. */

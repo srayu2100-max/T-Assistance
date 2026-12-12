@@ -1,0 +1,116 @@
+{
+  "about": "Every later call carries the proof headers. The first poll returns the session snapshot; the agent turns the first snapshot into its welcome.",
+  "step": {
+    "action": "endpoint.poll",
+    "expect": {
+      "headers": [
+        "authorization",
+        "x-ta-session",
+        "x-ta-counter",
+        "x-ta-proof"
+      ],
+      "bodyKeys": [
+        "after"
+      ],
+      "counterStrictlyIncreasing": true,
+      "proof": "ECDSA P-256 over 'tassist-http-v2\\n' + action + '\\n' + session + '\\n' + counter + '\\n' + sha256hex(body), base64url P1363"
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "msgs": [
+          {
+            "id": 1,
+            "msg": {
+              "type": "participant_request",
+              "participant": {
+                "id": "23e7b054-4eda-4794-a388-cae97f7875bc",
+                "technician": {
+                  "id": "talio:anna",
+                  "displayName": "Anna Technician",
+                  "teams": [
+                    "it"
+                  ],
+                  "roles": [
+                    "technician"
+                  ]
+                },
+                "isOwner": true,
+                "ceiling": [
+                  "view",
+                  "chat"
+                ],
+                "consent": [],
+                "state": "pending_employee",
+                "sasConfirmed": false,
+                "joinedAt": "2026-12-12T08:00:00.000Z"
+              },
+              "technician": {
+                "displayName": "Anna Technician",
+                "teams": [
+                  "it"
+                ],
+                "account": "anna",
+                "company": "Hotel One"
+              },
+              "requested": [
+                "view",
+                "chat"
+              ]
+            }
+          },
+          {
+            "id": 2,
+            "msg": {
+              "type": "session",
+              "session": {
+                "id": "8b29ad7c-0f8a-418d-b80e-5885cf62577b",
+                "status": "waiting_for_consent",
+                "ownerParticipantId": "23e7b054-4eda-4794-a388-cae97f7875bc",
+                "participants": [
+                  {
+                    "id": "23e7b054-4eda-4794-a388-cae97f7875bc",
+                    "technician": {
+                      "id": "talio:anna",
+                      "displayName": "Anna Technician",
+                      "teams": [
+                        "it"
+                      ],
+                      "roles": [
+                        "technician"
+                      ]
+                    },
+                    "isOwner": true,
+                    "ceiling": [
+                      "view",
+                      "chat"
+                    ],
+                    "consent": [],
+                    "state": "pending_employee",
+                    "sasConfirmed": false,
+                    "joinedAt": "2026-12-12T08:00:00.000Z"
+                  }
+                ],
+                "requested": [
+                  "view",
+                  "chat"
+                ],
+                "createdAt": "2026-12-12T08:00:00.000Z",
+                "expiresAt": "2026-12-12T16:00:00.000Z",
+                "endpoint": {
+                  "kind": "agent",
+                  "platform": "windows",
+                  "hostname": "FO-PC-02",
+                  "osUser": "nita.v",
+                  "agentVersion": "2.0.0"
+                }
+              }
+            }
+          }
+        ],
+        "next": 2,
+        "live": true
+      }
+    }
+  }
+}

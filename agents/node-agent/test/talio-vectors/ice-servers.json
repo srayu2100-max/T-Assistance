@@ -1,0 +1,26 @@
+{
+  "about": "Relay settings, minted per request; 10 minute lifetime.",
+  "step": {
+    "action": "endpoint.ice-servers",
+    "expect": {
+      "headers": [
+        "authorization",
+        "x-ta-session",
+        "x-ta-counter",
+        "x-ta-proof"
+      ],
+      "bodyKeys": []
+    },
+    "reply": {
+      "status": 200,
+      "body": {
+        "iceServers": [
+          {
+            "urls": "stun:stun.cloudflare.com:3478"
+          }
+        ],
+        "expiresAt": "2026-12-12T08:10:00.000Z"
+      }
+    }
+  }
+}

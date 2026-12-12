@@ -21,6 +21,7 @@ import {
 } from "@t-assistance/protocol";
 import { createBrowserDtlsIdentity, type DtlsIdentity } from "./dtls.js";
 import { generateDeviceKey, signHello, type DeviceKey } from "./crypto.js";
+import { TalioTransport, type SignalLink } from "./talio-transport.js";
 import { ConsentModel, bannerText, buildJoinRequest, webCapabilities } from "./model.js";
 
 export interface EndpointDeps {
@@ -28,6 +29,8 @@ export interface EndpointDeps {
   baseUrl: string;
   fetchFn: typeof fetch;
   WebSocketCtor: typeof WebSocket;
+  /** The company's tenant key. When set, the endpoint talks to the talio-tassist function over HTTP (T1) instead of a WebSocket; `baseUrl` is then the function's URL. */
+  tenant?: string;
   RTCPeerConnection: new (config?: RTCConfiguration) => RTCPeerConnection;
   signalLossMs?: number;
   /** Creates the certificate committed to before an offer (tests inject a Node implementation). */
@@ -66,6 +69,8 @@ interface Peer {
 function clean(t: VerifiedTechnician): VerifiedTechnician {
   return {
     displayName: sanitizeForDisplay(t.displayName, LIMITS.displayNameChars),
+    ...(t.account ? { account: sanitizeForDisplay(t.account, LIMITS.shortTextChars) } : {}),
+    ...(t.company ? { company: sanitizeForDisplay(t.company, LIMITS.shortTextChars) } : {}),
     ...(t.email ? { email: sanitizeForDisplay(t.email, LIMITS.shortTextChars) } : {}),
     ...(t.department ? { department: sanitizeForDisplay(t.department, LIMITS.shortTextChars) } : {}),
     teams: t.teams.map((x) => sanitizeForDisplay(x, LIMITS.shortTextChars)),
@@ -83,6 +88,8 @@ export class WebEndpoint {
   private sessionId = "";
   private token = "";
   private ws?: WebSocket;
+  private tlink?: SignalLink;
+  private tt?: TalioTransport;
   private connected = false;
   private ended = false;
   private lossTimer?: ReturnType<typeof setTimeout>;
@@ -128,9 +135,11 @@ export class WebEndpoint {
     this.key = await generateDeviceKey();
     const body = buildJoinRequest(codeInput, this.key.publicJwk);
     if (!body) throw new JoinFailure("The code has 9 digits.");
+    if (this.d.tenant) this.tt = new TalioTransport({ serverUrl: this.d.baseUrl, tenant: this.d.tenant }, () => this.key?.privateKey, this.d.fetchFn);
     let res: Response;
     try {
-      res = await this.d.fetchFn(`${this.d.baseUrl}/sessions/join`, {
+      if (this.tt) { const o = await this.tt.join({ code: (body as any).code, endpoint: (body as any).endpoint, deviceKey: (body as any).deviceKey }); res = new Response(JSON.stringify(o.body ?? {}), { status: o.status }); }
+      else res = await this.d.fetchFn(`${this.d.baseUrl}/sessions/join`, {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
@@ -149,8 +158,11 @@ export class WebEndpoint {
     this.technician = clean(j.technician);
     this.requested = webCapabilities(j.requested);
     try {
-      const ice = await this.d.fetchFn(`${this.d.baseUrl}/sessions/${encodeURIComponent(this.sessionId)}/ice-servers`, { headers: { authorization: `Bearer ${this.token}` } });
-      if (ice.ok) this.iceServers = ((await ice.json()) as { iceServers: RTCIceServer[] }).iceServers ?? [];
+      if (this.tt) { this.tt.setSession(this.sessionId, this.token); const l = await this.tt.iceServers(); if (Array.isArray(l)) this.iceServers = l as RTCIceServer[]; }
+      else {
+        const ice = await this.d.fetchFn(`${this.d.baseUrl}/sessions/${encodeURIComponent(this.sessionId)}/ice-servers`, { headers: { authorization: `Bearer ${this.token}` } });
+        if (ice.ok) this.iceServers = ((await ice.json()) as { iceServers: RTCIceServer[] }).iceServers ?? [];
+      }
     } catch {
       /* direct connections only */
     }
@@ -159,6 +171,17 @@ export class WebEndpoint {
 
   // ---------------------------------------------------------------- signaling
   connect(): Promise<void> {
+    if (this.tt) {
+      const tt = this.tt;
+      return new Promise<void>((resolve, reject) => {
+        this.welcome = { resolve, reject };
+        tt.connect({
+          onMessage: (m) => void this.onSignal(m).catch(() => undefined),
+          onInvalid: () => undefined,
+          onClose: () => { this.tlink = undefined; this.onClosed(); },
+        }).then((l) => { this.tlink = l; }, () => reject(new JoinFailure("The support server closed the connection.")));
+      });
+    }
     return new Promise<void>((resolve, reject) => {
       const base = this.d.baseUrl || `${location.protocol}//${location.host}`;
       const url = base.replace(/^http/, "ws") + "/signal";
@@ -182,6 +205,7 @@ export class WebEndpoint {
   }
 
   private send(m: ClientToServer): boolean {
+    if (this.tt) return this.tlink ? this.tlink.send(m) : false;
     if (!this.ws || this.ws.readyState !== 1) return false;
     this.ws.send(JSON.stringify(m));
     return true;
@@ -520,6 +544,7 @@ export class WebEndpoint {
     this.peers.clear();
     if (tellServer) this.send({ type: "end" });
     this.ws?.close(1000);
+    void this.tlink?.close({ sendEnd: false });
     this.emit({ type: "ended", reason });
     this.emit({ type: "change" });
   }
