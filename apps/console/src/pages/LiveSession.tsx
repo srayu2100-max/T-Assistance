@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { formatSas, type AuthMe, type Capability } from "@t-assistance/protocol";
+import { formatSas, type AuthMe, type Capability, type Session } from "@t-assistance/protocol";
 import { api } from "../api";
 import { ChatPanel } from "../components/ChatPanel";
 import { FilesPanel } from "../components/FilesPanel";
@@ -8,7 +8,7 @@ import { ShellPanel } from "../components/ShellPanel";
 import { SysinfoPanel } from "../components/SysinfoPanel";
 import { LiveConnection, initialLiveState, type LiveState } from "../live";
 import { capabilityLabel, toolState } from "../lib/capabilities";
-import { formatCode, statusLabel } from "../lib/format";
+import { formatCode, formatTime, isLive, statusLabel } from "../lib/format";
 
 const noSubscribe = () => () => undefined;
 const initialSnapshot = () => initialLiveState;
@@ -19,14 +19,29 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
   // The connection is created inside the effect: React StrictMode runs effects twice in development, and a
   // connection that was closed by the first cleanup must not be reused by the second run.
   const [live, setLive] = useState<LiveConnection | null>(null);
+  // A session that is already over is only shown (no ticket, no signaling).
+  const [past, setPast] = useState<Session | null>(null);
   useEffect(() => {
-    const connection = new LiveConnection(sessionId);
-    setLive(connection);
-    void connection.start();
-    return () => connection.close();
+    let cancelled = false;
+    let connection: LiveConnection | undefined;
+    const connect = () => {
+      if (cancelled) return;
+      connection = new LiveConnection(sessionId);
+      setLive(connection);
+      void connection.start();
+    };
+    api.getSession(sessionId).then(
+      ({ session }) => (isLive(session) ? connect() : !cancelled && setPast(session)),
+      connect, // let the connection report why (sign-in expired, no access, gone)
+    );
+    return () => {
+      cancelled = true;
+      connection?.close();
+    };
   }, [sessionId]);
   const st = useSyncExternalStore(live?.subscribe ?? noSubscribe, live?.getSnapshot ?? initialSnapshot);
   const [tab, setTab] = useState<Tab>("chat");
+  const online = st.signaling === "open";
   const [error, setError] = useState("");
 
   const session = st.session;
@@ -50,6 +65,8 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
   const sasText = st.sas ? formatSas(st.sas) : null;
   const sasConfirmed = !!mine?.sasConfirmed && st.agentSasConfirmed;
 
+  if (past) return <EndedSession session={past} onLeave={onLeave} />;
+
   return (
     <div>
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -69,7 +86,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
       </div>
       {(error || st.error) && <div className="banner err">{error || st.error}</div>}
       <ConnectionProblem st={st} onReconnect={() => live?.reconnectNow()} />
-      {gone ? null : (
+      {gone || (!online && session) ? null : (
         <div className={`banner ${session?.status === "connected" ? "ok" : "warn"}`}>
           {session ? statusLabel(session.status) : "Connecting..."}
           {session?.endpoint && ` - ${session.endpoint.hostname ?? "computer"} (${session.endpoint.kind === "agent" ? "agent" : "browser"})`}
@@ -80,7 +97,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
         <div className="card">
           <h2>Join code</h2>
           <div className="code">{formatCode(code)}</div>
-          <p className="muted">Waiting for the employee to start the agent and enter this code.</p>
+          {online && <p className="muted">Waiting for the employee to start the agent and enter this code.</p>}
         </div>
       )}
 
@@ -105,7 +122,7 @@ export function LiveSession({ sessionId, me, code, onLeave }: { sessionId: strin
             </div>
           )}
           {st.peer === "connecting" && <div className="banner warn">Connecting to the employee's computer...</div>}
-          {mine && mine.state === "pending_employee" && <div className="banner warn">Waiting for the employee to approve you.</div>}
+          {online && mine && mine.state === "pending_employee" && <div className="banner warn">Waiting for the employee to approve you.</div>}
 
           <div className="card">
             <div className="row" role="tablist">
@@ -240,5 +257,49 @@ function ScreenView({ stream }: { stream: MediaStream | undefined }) {
     />
   ) : (
     <p className="muted">The employee has not started sharing their screen.</p>
+  );
+}
+
+const END_TEXT: Record<string, string> = {
+  owner: "ended by the owner",
+  endpoint: "the employee's computer ended it or disconnected",
+  timeout: "timed out",
+  expired: "the code expired",
+  error: "ended after an error",
+  server_shutdown: "the server stopped",
+};
+
+function EndedSession({ session, onLeave }: { session: Session; onLeave(): void }) {
+  const reason = session.endReason ? END_TEXT[session.endReason] : session.status === "declined" ? "the employee declined" : undefined;
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h1>Session</h1>
+        <button type="button" onClick={onLeave}>Back to sessions</button>
+      </div>
+      <div className="banner warn">
+        This session ended{session.endedAt ? ` at ${formatTime(session.endedAt)}` : ""}
+        {reason ? ` (${reason})` : ""}.
+      </div>
+      <div className="card">
+        <h2>Employee's computer</h2>
+        {session.endpoint ? (
+          <p>
+            {session.endpoint.hostname ?? "-"} ({session.endpoint.platform}, {session.endpoint.kind === "agent" ? "agent" : "browser"})
+          </p>
+        ) : (
+          <p className="muted">The employee never joined.</p>
+        )}
+        <h2>Participants</h2>
+        <ul>
+          {session.participants.map((p) => (
+            <li key={p.id}>
+              {p.technician.displayName}
+              {p.isOwner ? " (owner)" : ""} - {p.state}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }

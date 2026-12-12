@@ -442,11 +442,14 @@ export class SessionManager {
     }
   }
 
-  /** Called by the hub's grace timer and by sweep. */
-  async endIfEndpointGone(id: string): Promise<boolean> {
+  /**
+   * Called by the hub's grace timer and by sweep. A timer can fire a millisecond early by Date.now() (the event
+   * loop's cached time), so the timer passes a small margin; otherwise the session would linger until the next sweep.
+   */
+  async endIfEndpointGone(id: string, marginMs = 0): Promise<boolean> {
     const rec = this.rec(id);
     if (!rec || !this.isLive(rec) || rec.endpointDownSince === undefined) return false;
-    if (this.now() - rec.endpointDownSince < this.endpointGraceMs) return false;
+    if (this.now() - rec.endpointDownSince < this.endpointGraceMs - marginMs) return false;
     await this.endSession(rec, "endpoint", "ended");
     return true;
   }

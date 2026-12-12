@@ -71,6 +71,16 @@ test("invite a colleague, transfer ownership, remove", async ({ watched }) => {
     await expect(carol.getByText(/Exit code 0/)).toBeVisible();
     await carol.getByRole("button", { name: "End session" }).click();
     await agent.expect(/Session ended/i, 15_000);
+
+    // V2-2: an ended session opened from Recent says so, asks for no ticket and never shows "Connecting...".
+    let tickets = 0;
+    carol.on("request", (r) => r.url().includes("/auth/ws-ticket") && tickets++);
+    await carol.getByRole("heading", { name: "Recent" }).waitFor();
+    await carol.getByRole("button", { name: "View" }).first().click();
+    await expect(carol.getByText(/This session ended/)).toBeVisible();
+    await expect(carol.getByText("Connecting...")).toHaveCount(0);
+    await expect(carol.getByText(/no longer have access/)).toHaveCount(0);
+    expect(tickets).toBe(0);
   } catch (err) {
     console.log(`--- agent output ---\n${agent.output()}`);
     throw err;

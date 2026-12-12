@@ -416,3 +416,88 @@ The order follows the user's priorities. Sizes are estimates.
 8. Technician-only chat, notes, push URL, session timeline, "when finished". **S–M**
 9. Deferred: credential vault (**L, high risk**), desktop technician console, optional drivers
    (out of scope).
+
+---
+
+## 9. Verification of F0–F6 (advisor, commits a3cc72d..5f7a2e5)
+
+I re-ran everything myself on HEAD 5f7a2e5 without changing product code. That covers the unit suite
+(repeated, also under CPU load), typecheck, build, `npm audit`, the new `npm run e2e`, and my original
+audit scripts. The scripts ran against the dev servers with **StrictMode on (no route rewriting)** and
+against the **single-origin production build** served by the service on :8080 (the web endpoint at
+`/help/`). I also curled the static server and wrote a throwaway hub test for rate-limit evasion
+(`/tmp/ta-e2e/vt/dodge.test.ts`).
+
+### 9.1 Results observed
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run` | 32 files, 569 tests passed. 8 sequential runs: all green. 3–5 concurrent full runs (CPU contention): **2 of 25 runs failed** on one test (see **V2-1**). |
+| `npm run typecheck`, `npm run build` | Clean. |
+| `npm audit` / `npm ls vite` | 0 vulnerabilities. One `vite@8.4.2`, deduped everywhere, `@vitejs/plugin-react@6.3.1`, no `invalid`. |
+| `TASSIST_E2E_AGENT_USER=emp npm run e2e` (as root) | **7/7 passed** (about 38 s): audit, console-agent, console-reconnect, sharing, web-endpoint ×2, prod-smoke. |
+| `npm run e2e` as root without the agent user | 5 passed and 2 **skipped cleanly** (console-agent, sharing). |
+| `PLAYWRIGHT_CHROME=none npm run e2e` | 7 skipped, and nothing started. |
+| My `t4` (agent) and `t6` (sharing) on dev **with StrictMode** | All steps OK. Chat arrives exactly once. Push hash matches. Pull downloads in Chrome. |
+| My `t4`, `t5` and `t8` on the **production build, one origin, CSP on** | All steps OK. **No CSP violations** in either app (WebSocket, blob video, inline styles all fine). |
+
+### 9.2 Each finding
+
+| ID | Verdict | Evidence |
+| --- | --- | --- |
+| **C1** | **Fixed** | Dev server with StrictMode: two tickets are fetched, one `hello` with the right ticket on the right socket, and the live session reaches "verified". The stale socket is dropped through the generation counter. |
+| **H1** | **Fixed** | Details in 9.3. |
+| **M1** | **Fixed** | 45 s outage on the production build. The banner reads "Cannot reach the support server, retrying in N s. Reconnect now", with jittered delays up to 30 s that never stop. After the restart it shows "Your sign-in expired. Sign in again" (dev secrets are ephemeral). |
+| **M2** | **Fixed** | After Stop sharing, the Screen tab shows "(locked)", "Allowed now" reads "Chat", and the video element is removed. My first check falsely failed because it looked at the hidden tab. |
+| **M3** | **Fixed** | As in 9.1. |
+| **M4** | **Fixed** | Under StrictMode the employee's message appears once. |
+| **L1 (removed technician UI)** | **Fixed** | After removal: "You were removed from this session.", no Reconnect button, and **0 ticket requests in 40 s**, even with synthetic `online` and `visibilitychange` events. |
+| **L1 (offer and commit rate limit)** | **Fixed. Reconnecting does not reset the budget.** | The key is session, participant and message type, independent of the socket. My dodge test sent 15 offers across 5 reconnects in about 1.5 s, and **2 were relayed**. |
+| **L2** | **Fixed** | The console shows "The employee typed this code correctly" for browser sessions. |
+| **L3** | **Fixed** | After a wrong code a new round arrives automatically, with a different code. Typing it gives "verified" and 1280-pixel video. |
+| **L4** | **Fixed** | "attempt 1 of 3" and "attempt 2 of 3" re-prompts. |
+| **L5–L8** | **Fixed** | Invitations show the display name. `data/` is git-ignored. The audit view loads on mount. |
+| **L9 (noise)** | **Fixed** | Favicons are served. The single `/auth/me` 401 remains and is allow-listed by the fixture, as agreed. |
+| **L9 (audit streaming)** | **Fixed** | `query` streams from a seq → byte-offset index and yields every 2000 lines. `verify` streams. The index is built at startup in 1 MiB chunks. Note: the offset array is about 8 bytes per record, so 10 M records is roughly 80 MB; acceptable for v1. |
+| **Pull channel fix** (worker's own find) | Confirmed in practice | The file pull completes and downloads in real Chrome on both dev and production. |
+| **N3** | Still a documented gap | As agreed; it blocks any Windows rollout. |
+
+### 9.3 H1 static serving
+
+- **Path traversal: safe.**
+  - `..%2f`, `%2e%2e`, `%5c`, raw `../` and `/help/../..` all return 404 JSON. The server is `send`
+    under `express.static`, behind API-first routing.
+  - `/.env` and `//etc/passwd` return the SPA `index.html`, not a file.
+  - `/help/.vite/manifest.json` returns 404.
+  - No open redirect: `//evil.example/help` gives 200 SPA, and `/help` gives 301 `Location: /help/`
+    (relative).
+- **CSP is correct and complete for both apps.** `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://<public host>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`.
+  It also sends `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. `'unsafe-inline'` covers style
+  attributes only, which React needs; that is acceptable.
+- **Caching:** hashed `/assets/*` get `public, max-age=31536000, immutable`; `index.html` and SPA
+  fallbacks get `no-cache`; the API keeps `no-store`.
+- **Shared origin:** `/help/` shares the origin, and so the cookie jar, with the console. That is safe
+  today, for three reasons:
+  - The employee's browser has no technician cookie.
+  - The cookie is HttpOnly and SameSite=Strict.
+  - The web endpoint writes only through `textContent`, under a script-src 'self' CSP.
+
+  The residual risk is that any future XSS in `/help/` would run with a technician's session if a
+  technician opened that page. Keep `/help/` free of `innerHTML`. A separate host would remove the risk
+  if that ever changes; this is a note, not a blocker.
+
+### 9.4 New findings
+
+| ID | Severity | Finding | Fix | Acceptance |
+| --- | --- | --- | --- | --- |
+| **V2-1** | **Low (real bug, explains the flaky test)** | `hub.ts onClose` arms `setTimeout(endpointGraceMs)` and then `manager.endIfEndpointGone` checks `now() - endpointDownSince < endpointGraceMs`. Node timers can fire **1 ms early by `Date.now()`**: libuv's loop time is cached before a long callback. I reproduced this standalone: a 200 ms timer armed after 80 ms of work in a timer callback measured `elapsed2: 199`. The check then returns false and nothing re-arms it, so the session ends only at the next 60 s sweep. The flaky test `sessions.test.ts › ends the session 30 s after the endpoint socket drops` failed 2/25 under load with `got challenge,welcome` (no `end`). In production, a session whose device vanished can stay "connected" for up to 90 s instead of 30 s. The agent and browser still stop on their own side, so there is no security impact. | In the timer callback, if the grace has not quite elapsed, re-arm for the remaining time plus 1 ms. Alternatively, have `endIfEndpointGone` accept a call from the grace timer as authoritative, or apply a small tolerance (`>= grace - 5`). | A unit test with an injected clock: the timer fires while `now() - downSince === grace - 1`, and the session still ends within a further 10 ms. The concurrent stress loop (5 × `vitest run`, 5 rounds) stays green. |
+| **V2-2** | Low | Opening an **ended** session from Recent ("View") shows "You no longer have access to this session." plus "Connecting...", because `ws-ticket` is 403 for ended sessions. It is not true that the technician lacks access, and nothing is connecting. | For non-live sessions, skip signaling. Load `GET /sessions/:id` and show "This session ended at <time> (<reason>)" with the participants and the endpoint summary. | Extend `sharing.spec`: after End, opening it from Recent shows "This session ended", with no "Connecting..." and no ticket request. |
+| **V2-3** | Cosmetic | During and after an outage, the stale "Waiting for the employee to enter the code" and "...to approve you" banners stay under the connection banner. | Hide session-state banners while `signaling !== "open"`. | Visual check in `console-reconnect.spec`. |
+
+### 9.5 Verdict
+
+**Ready to merge.** Every finding of the audit (C1, H1, M1–M4, L1–L9, and L1/L9 from the earlier
+review) is fixed and verified for real, in dev and in production mode. The e2e suite is real and runs
+in about 40 s. V2-1 is a genuine but low-impact timing bug, and it is the source of the "unexplained
+flaky test". I recommend fixing it in a small follow-up commit before or right after the merge, together
+with V2-2 and V2-3; none of the three blocks the merge. N3 remains a release blocker for Windows only.

@@ -26,6 +26,8 @@ test("service outage: the console tells the technician what happened and recover
     await service.stop();
     await expect(page.getByText(/Cannot reach the support server, retrying in \d+ s/)).toBeVisible({ timeout: 35_000 });
     await expect(page.getByRole("button", { name: "Reconnect now" })).toBeVisible();
+    // V2-3: no stale session-state text under the connection banner.
+    await expect(page.getByText("Waiting for the employee to start")).toHaveCount(0);
     // Dev sign-in secrets are ephemeral: after a restart the old cookie is no longer valid.
     service = await startService(PORTS.reconnectService, [consoleUrl], audit);
     procs.push(service);

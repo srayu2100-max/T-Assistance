@@ -28,6 +28,9 @@ export const CLOSE = {
   rateLimited: 4429,
 } as const;
 
+/** Timers may fire this much early by Date.now(); the grace check tolerates it. */
+const TIMER_MARGIN_MS = 5;
+
 export interface HubOptions {
   heartbeatMs?: number;
   helloTimeoutMs?: number;
@@ -195,7 +198,7 @@ export class SignalingHub {
       this.manager.endpointDisconnected(sid);
       const t = setTimeout(() => {
         this.graceTimers.delete(sid);
-        void this.manager.endIfEndpointGone(sid);
+        void this.manager.endIfEndpointGone(sid, TIMER_MARGIN_MS);
       }, this.manager.endpointGraceMs);
       t.unref();
       this.graceTimers.set(sid, t);

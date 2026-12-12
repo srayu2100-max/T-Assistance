@@ -505,6 +505,21 @@ describe("consent, end and expiry", () => {
     expect(end.reason).toBe("endpoint");
   });
 
+  it("still ends the session when the grace timer fires 1 ms early by the clock (audit V2-1)", async () => {
+    await w.close();
+    w = await startWorld({ fixedClock: true, deps: { manager: { endpointGraceMs: 200 } } });
+    const bob = await TestTech.login(w, "bob");
+    const s = await bob.createSession(["view"]);
+    const ep = new TestEndpoint(w);
+    await ep.join(s.code);
+    const epWs = await ep.connectOk();
+    const techWs = await bob.connectOk(s.sessionId);
+    epWs.close();
+    for (let i = 0; i < 200 && w.h.manager.peek(s.sessionId)?.endpointDownSince === undefined; i++) await new Promise((r) => setTimeout(r, 5));
+    w.clock.t += 199; // the real timer fires after 200 ms, when the clock says 199 ms have passed
+    expect((await techWs.waitFor("end", 3000)).reason).toBe("endpoint");
+  });
+
   it("an endpoint that reconnects within the grace period keeps the session", async () => {
     await w.close();
     w = await startWorld({ deps: { manager: { endpointGraceMs: 400 } } });
