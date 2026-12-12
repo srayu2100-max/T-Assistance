@@ -13,8 +13,8 @@ test("service outage: the console tells the technician what happened and recover
   watched.allow(/./); // the outage produces failed requests on purpose
   const procs: Proc[] = [];
   let service = await startService(PORTS.reconnectService, [consoleUrl], audit);
-  procs.push(await startConsole(PORTS.reconnectConsole, serviceUrl));
   try {
+    procs.push(await startConsole(PORTS.reconnectConsole, serviceUrl));
     const page = await watched.open(consoleUrl);
     await page.goto("/");
     await page.getByLabel("Test user").selectOption("bob");

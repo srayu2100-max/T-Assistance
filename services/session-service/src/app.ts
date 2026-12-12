@@ -18,6 +18,7 @@ import { sessionRoutes } from "./routes/sessions.js";
 import { JoinGuard } from "./sessions/joinguard.js";
 import { SessionManager, type ManagerOptions } from "./sessions/manager.js";
 import { InMemorySessionStore } from "./sessions/store.js";
+import { mountStatic } from "./static.js";
 import { SignalingHub, type HubOptions } from "./signaling/hub.js";
 
 export interface AppDeps {
@@ -113,6 +114,7 @@ export function createApp(deps: AppDeps): AppHandle {
   app.use("/sessions", sessionInvitationRoutes(ctx, manager));
   app.use("/invitations", invitationRoutes(ctx, manager));
   app.use("/audit", auditRoutes(ctx));
+  mountStatic(app, config);
 
   app.use((_req, res) => {
     sendError(res, 404, "not_found", "Not found");

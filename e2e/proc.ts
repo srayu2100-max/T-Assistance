@@ -51,11 +51,11 @@ export async function startService(port: number, origins: string[], auditPath: s
 
 /** A console dev server of its own whose API proxy points at `target`. */
 export async function startConsole(port: number, target: string): Promise<Proc> {
-  const child = spawn("npm", ["run", "dev", "--workspace", "@t-assistance/console"], {
+  const child = spawn("npm", ["run", "dev", "--workspace", "@t-assistance/console", "--", "--bypass-lock"], {
     cwd: root,
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, TASSIST_DEV_SERVER: target, TASSIST_DEV_PORT: String(port) },
+    env: { ...process.env, NODE_ENV: "development", TASSIST_DEV_SERVER: target, TASSIST_DEV_PORT: String(port) },
   });
   await waitFor(`http://localhost:${port}/`, 60_000);
   return wrap(child);

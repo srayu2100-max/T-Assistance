@@ -71,7 +71,43 @@ npm test            # all packages, no external services (real loopback sockets,
 npm run typecheck
 npm run build
 cd agents/core && cargo test
+npm run e2e         # real Chrome, real WebRTC: see below
 ```
+
+#### End-to-end tests (`e2e/`)
+
+`npm run e2e` starts the service (dev sign-in), the console and web endpoint dev servers and a built, single
+origin copy of the service on their own ports (18080, 15173, 15174, 18081 to 18082, 15175), and drives them
+with Playwright in the system Chrome (`PLAYWRIGHT_CHROME`, or Google Chrome / Chromium in the usual places).
+Without Chrome every spec skips. The agent specs run the real agent as a normal user; the agent refuses to run
+as root, so in a container or CI that runs as root set `TASSIST_E2E_AGENT_USER` to a non-root user that can read
+the repository (otherwise those specs skip). It is not part of `npm test` because it needs a browser.
+
+### Deploying the built apps (production)
+
+The console and the web endpoint must be on the **same origin** as the API: they use relative requests,
+a `SameSite=Strict` cookie and the signaling URL of the page they were loaded from. The session service
+therefore serves both itself, so one process and one origin are enough:
+
+```sh
+npm ci
+npm run build                      # builds both apps into apps/console/dist and apps/web-endpoint/dist
+export NODE_ENV=production PUBLIC_URL=https://support.example.internal \
+       ALLOWED_ORIGINS=https://support.example.internal   # plus AUTH_MODE=oidc, OIDC_*, SESSION_SECRET, TURN_*
+npm run start --workspace @t-assistance/session-service
+```
+
+* `https://support.example.internal/` is the technician console and `/help/` is the page for employees
+  (the web endpoint is built with the base path `/help/`). Everything else, `/auth`, `/sessions`,
+  `/invitations`, `/directory`, `/audit`, `/signal` and `/health`, is the API.
+* `ALLOWED_ORIGINS` must be exactly the public origin(s) people use in the browser (scheme, host and port),
+  and `PUBLIC_URL` the same address. A request from any other origin is refused.
+* Pages get a strict Content-Security-Policy (scripts only from the same origin) and are revalidated on
+  every load; the hashed files under `assets/` are cached for a year.
+* Put TLS in front (a load balancer or reverse proxy that forwards `/signal` as a WebSocket upgrade) and set
+  `TRUST_PROXY` to the number of proxies. Use `CONSOLE_DIST` / `WEB_ENDPOINT_DIST` to serve builds from
+  another folder. The agent runs on employee computers as their normal user, never as root or administrator
+  (containers and CI usually run as root, and the agent refuses to start there).
 
 ## Configuration
 
@@ -95,6 +131,7 @@ cd agents/core && cargo test
 | `SESSION_CODE_TTL_SECONDS` | `600` | Max 900 |
 | `SESSION_MAX_HOURS` | `8` | Hard limit on a session; 60 minutes without activity also ends it |
 | `AUDIT_LOG_PATH` | `./data/audit.jsonl` | Hash-chained JSON lines, append-only |
+| `CONSOLE_DIST`, `WEB_ENDPOINT_DIST` | `apps/console/dist`, `apps/web-endpoint/dist` | Folders of the built apps that the service serves (see Deploying the built apps). An app that is not built is simply not served |
 | `TURN_URLS`, `TURN_SHARED_SECRET` | | coturn REST credentials with a 10 minute lifetime. Production refuses a short or placeholder secret |
 | `TRUST_PROXY` | off | Number of reverse proxies in front of the service |
 

@@ -9,6 +9,10 @@ const dev = (name: string) => ({ NODE_ENV: "development", TASSIST_DEV_SERVER: UR
 
 export default defineConfig({
   testDir: "./specs",
+  projects: [
+    { name: "dev", testIgnore: /prod-smoke/ },
+    { name: "prod", testMatch: /prod-smoke/, use: { baseURL: URLS.prod } },
+  ],
   outputDir: path.join(data, "results"),
   timeout: 120_000,
   expect: { timeout: 15_000 },
@@ -40,7 +44,8 @@ export default defineConfig({
           timeout: 60_000,
         },
         {
-          command: "npm run dev --workspace @t-assistance/console",
+          // Vite 8 refuses a second dev server for the same project; --bypass-lock lets this run beside a developer's own.
+          command: "npm run dev --workspace @t-assistance/console -- --bypass-lock",
           cwd: root,
           url: URLS.console,
           env: dev(String(PORTS.console)),
@@ -48,12 +53,21 @@ export default defineConfig({
           timeout: 60_000,
         },
         {
-          command: "npm run dev --workspace @t-assistance/web-endpoint",
+          command: "npm run dev --workspace @t-assistance/web-endpoint -- --bypass-lock",
           cwd: root,
           url: URLS.web,
           env: dev(String(PORTS.web)),
           reuseExistingServer: false,
           timeout: 60_000,
+        },
+        {
+          // H1: the built apps served by the service itself, one origin. Builds first, so it uses the real output.
+          command: "npm run build && npm run start --workspace @t-assistance/session-service",
+          cwd: root,
+          url: `${URLS.prod}/health`,
+          env: serviceEnv(PORTS.prod, [URLS.prod], path.join(data, "audit-prod.jsonl")),
+          reuseExistingServer: false,
+          timeout: 240_000,
         },
       ]
     : undefined,

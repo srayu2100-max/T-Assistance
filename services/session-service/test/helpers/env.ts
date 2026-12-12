@@ -15,6 +15,9 @@ export function devConfig(extra: Record<string, string> = {}): Config {
     PORT: "0",
     ALLOWED_ORIGINS: `${ORIGIN},http://localhost:5174`,
     AUDIT_LOG_PATH: join(mkdtempSync(join(tmpdir(), "tassist-")), "audit.jsonl"),
+    // The built apps are not served in tests unless a test asks for them.
+    CONSOLE_DIST: "/nonexistent/console",
+    WEB_ENDPOINT_DIST: "/nonexistent/web-endpoint",
     ...extra,
   });
 }
@@ -25,6 +28,8 @@ export function oidcConfig(issuer: string, clientId: string, extra: Record<strin
     NODE_ENV: "test",
     PORT: "0",
     ALLOWED_ORIGINS: ORIGIN,
+    CONSOLE_DIST: "/nonexistent/console",
+    WEB_ENDPOINT_DIST: "/nonexistent/web-endpoint",
     OIDC_ISSUER_URL: issuer,
     OIDC_CLIENT_ID: clientId,
     OIDC_CLIENT_SECRET: "test-secret",

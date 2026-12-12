@@ -15,7 +15,7 @@ export interface Watched {
   /** Open a new browser context with its own page, with console errors collected. */
   open(baseURL?: string): Promise<Page>;
   /** Open a page and sign in to the console as one of the dev users (alice, bob, carol, dave, ...). */
-  signIn(user: string): Promise<Page>;
+  signIn(user: string, baseURL?: string): Promise<Page>;
   /** Tolerate console errors matching this pattern (for specs that break things on purpose). */
   allow(pattern: RegExp): void;
 }
@@ -48,8 +48,8 @@ export const test = base.extend<{ watched: Watched; chromeRequired: void }>({
       watch(page, `page${++n}`);
       return page;
     };
-    const signIn = async (user: string) => {
-      const page = await open();
+    const signIn = async (user: string, baseURL = URLS.console) => {
+      const page = await open(baseURL);
       await page.goto("/");
       await page.getByLabel("Test user").selectOption(user);
       await page.getByRole("button", { name: "Sign in" }).click();

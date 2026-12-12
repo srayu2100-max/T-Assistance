@@ -1,3 +1,4 @@
+import { defaultStaticDirs } from "./static.js";
 import { randomBytes } from "node:crypto";
 import { LIMITS, type UserRole } from "@t-assistance/protocol";
 
@@ -34,6 +35,9 @@ export interface Config {
   sessionCodeTtlSeconds: number;
   sessionMaxHours: number;
   auditLogPath: string;
+  /** Built apps served by the service (CONSOLE_DIST, WEB_ENDPOINT_DIST); default: the monorepo build output. */
+  consoleDir?: string;
+  webEndpointDir?: string;
   turnUrls: string[];
   turnSharedSecret: string;
   trustProxy?: number;
@@ -192,6 +196,8 @@ export function loadConfig(env: Env = process.env): Config {
     sessionCodeTtlSeconds: int(env, "SESSION_CODE_TTL_SECONDS", LIMITS.defaultCodeTtlSeconds, 30, LIMITS.maxCodeTtlSeconds),
     sessionMaxHours: int(env, "SESSION_MAX_HOURS", LIMITS.defaultSessionMaxHours, 1, 24),
     auditLogPath: env.AUDIT_LOG_PATH || "./data/audit.jsonl",
+    consoleDir: env.CONSOLE_DIST || defaultStaticDirs().consoleDir,
+    webEndpointDir: env.WEB_ENDPOINT_DIST || defaultStaticDirs().webEndpointDir,
     turnUrls: list(env.TURN_URLS),
     turnSharedSecret,
     trustProxy,

@@ -9,6 +9,8 @@ export const URLS = {
   service: `http://127.0.0.1:${PORTS.service}`,
   console: `http://localhost:${PORTS.console}`,
   web: `http://localhost:${PORTS.web}`,
+  /** One origin for everything: the service serves the built console at / and the web endpoint at /help/. */
+  prod: `http://127.0.0.1:${PORTS.prod}`,
 };
 
 const CANDIDATES = [
