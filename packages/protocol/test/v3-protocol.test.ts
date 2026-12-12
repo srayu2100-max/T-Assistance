@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   ALL_CAPABILITIES,
   AUDIT_EVENT_TYPES,
@@ -344,5 +345,29 @@ describe("limits and audit names", () => {
     for (const n of ["session_created", "sysinfo_read_authorized", "shell_command_finished", "file_pull_finished", "server_started"]) {
       expect(AUDIT_EVENT_TYPES as readonly string[]).toContain(n);
     }
+  });
+});
+
+describe("protocol 2 compatibility with the old strict schema (checklist 45)", () => {
+  // A copy of the protocol 2 definition, kept here on purpose: it must never follow the new enum.
+  const OldCapabilityListSchema = z
+    .array(z.enum(["view", "chat", "sysinfo", "shell", "files_push", "files_pull"]))
+    .max(6);
+
+  it("every list the server clips for a protocol 2 endpoint parses with the old schema", () => {
+    const samples: Capability[][] = [
+      [...ALL_CAPABILITIES],
+      [...ALL_CAPABILITIES].reverse(),
+      ["control", "elevated", "registry_write", "files_manage"],
+      ["chat", "control"],
+      [],
+    ];
+    for (const s of samples) expect(OldCapabilityListSchema.safeParse(capsForProtocol(s, 2)).success).toBe(true);
+    for (const p of [0, 1, 2]) expect(OldCapabilityListSchema.safeParse(capsForProtocol([...ALL_CAPABILITIES], p)).success).toBe(true);
+  });
+
+  it("the unclipped list is refused by the old schema (so the clipping is what protects old agents)", () => {
+    expect(OldCapabilityListSchema.safeParse([...ALL_CAPABILITIES]).success).toBe(false);
+    expect(OldCapabilityListSchema.safeParse(["control"]).success).toBe(false);
   });
 });
