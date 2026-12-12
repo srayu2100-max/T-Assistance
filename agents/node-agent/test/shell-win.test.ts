@@ -79,6 +79,24 @@ describe("ShellRunner on Windows (fake helper spawn)", () => {
     expect(call!.options.shell).toBe(false);
     expect(call!.options.windowsHide).toBe(true);
     expect(call!.options.detached).toBe(false);
+    expect(call!.options.argv0).toBe('"C:\\Program Files\\T-Assistance\\ta-helper.exe"');
+  });
+
+  it("H1: the real Windows command line (libuv, verbatim) parses back to job, --, the shell and the exact tail, with a helper path with spaces", async () => {
+    for (const shell of ["cmd", "powershell"] as const) {
+      const { runner, shellCalls } = rig();
+      await runner.selfCheck();
+      start(runner, 'echo "a b" & dir', shell);
+      const c = shellCalls()[0]!;
+      const line = libuvCommandLine(c.options.argv0 ?? c.file, c.args, c.options.windowsVerbatimArguments === true);
+      const parsed = parseJobPort(line);
+      expect(parsed.program).toBe(HELPER);
+      expect(parsed.exe).toBe(shell === "cmd" ? "C:\\Windows\\System32\\cmd.exe" : "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+      expect(parsed.tail).toBe(" " + c.args.slice(3).join(" "));
+    }
+    // without argv0 the line would start with an unquoted space-containing path: the bug this test guards against
+    const bad = libuvCommandLine(HELPER, ["job", "--"], true);
+    expect(parseJobPort(bad).program).not.toBe(HELPER);
   });
 
   it("quotes powershell arguments itself (the helper copies them verbatim)", async () => {
@@ -168,6 +186,26 @@ describe("ShellRunner on Windows (fake helper spawn)", () => {
   });
 });
 
+describe("helper failure is not a command failure (L3)", () => {
+  it("exit 0x7A55 is reported as helperFailed with a stderr note; an ordinary exit 1 is not", async () => {
+    const { runner, shellCalls } = rig();
+    await runner.selfCheck();
+    let err = "";
+    const exits: ShellExit[] = [];
+    runner.start({ participantId: "p", id: "x", shell: "cmd", command: "dir" }, { onOutput: (_s, d) => (err += d), onExit: (e) => exits.push(e) });
+    const c = shellCalls()[0]!.child;
+    c.emit("exit", 0x7a55, null);
+    c.emit("close", 0x7a55, null);
+    expect(exits[0]).toMatchObject({ exitCode: 0x7a55, helperFailed: true });
+    expect(err).toMatch(/helper could not run/);
+    const one = start(runner, "exit 1", "cmd", "y");
+    const c2 = shellCalls()[1]!.child;
+    c2.emit("exit", 1, null);
+    c2.emit("close", 1, null);
+    expect(one.exits[0]!.helperFailed).toBeUndefined();
+  });
+});
+
 describe("quoteWindowsArg", () => {
   it("follows the CRT rules", () => {
     expect(quoteWindowsArg("plain")).toBe("plain");
@@ -194,3 +232,27 @@ describe("a failed self-check removes shell from the effective capabilities", ()
     expect(p.effective("t")).toContain("shell");
   });
 });
+
+/** What libuv makes of file + args: verbatim copies every word (argv0 included); otherwise each is CRT-quoted. */
+function libuvCommandLine(argv0: string, args: readonly string[], verbatim: boolean): string {
+  return (verbatim ? [argv0, ...args].join(" ") : [argv0, ...args].map(quoteWindowsArg).join(" "));
+}
+
+/** A JS port of the token rules of agents/helper/src/cmdline.rs (parse_job). */
+function parseJobPort(raw: string): { program: string; exe: string; tail: string } {
+  const take = (s: string): [string, string] => {
+    if (s.startsWith('"')) {
+      const i = s.indexOf('"', 1);
+      return [s.slice(1, i), s.slice(i + 1)];
+    }
+    const m = s.search(/[ \t]/);
+    return m < 0 ? [s, ""] : [s.slice(0, m), s.slice(m)];
+  };
+  const ws = (s: string) => s.replace(/^[ \t]+/, "");
+  const [program, r1] = take(ws(raw));
+  const [sub, r2] = take(ws(r1));
+  const [dd, r3] = take(ws(r2));
+  if (sub !== "job" || dd !== "--") return { program, exe: `<bad:${sub}>`, tail: "" };
+  const [exe, tail] = take(ws(r3));
+  return { program, exe, tail };
+}

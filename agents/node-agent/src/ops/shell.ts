@@ -11,10 +11,15 @@ export interface ShellExit {
   timedOut: boolean;
   cancelled: boolean;
   truncated: boolean;
+  /** Windows: ta-helper itself failed (it exited with HELPER_FAILURE_EXIT), the command did not run to its own end. */
+  helperFailed?: boolean;
   durationMs: number;
   stdoutBytes: number;
   stderrBytes: number;
 }
+
+/** Exit code `ta-helper job` uses when the helper (not the command) failed; see agents/helper/src/job_win.rs. */
+export const HELPER_FAILURE_EXIT = 0x7a55;
 
 export interface ShellHandlers {
   onStarted?(): void;
@@ -223,6 +228,8 @@ export class ShellRunner {
         detached: posix,
         windowsHide: true,
         windowsVerbatimArguments: verbatim,
+        // In verbatim mode libuv copies argv[0] unquoted too, so a helper under "C:\\Program Files\\..." must be quoted here.
+        ...(posix ? {} : { argv0: quoteWindowsArg(file) }),
         shell: false,
       });
     } catch (err) {
@@ -319,6 +326,8 @@ export class ShellRunner {
       if (drainTimer) clearTimeout(drainTimer);
       emitText("stdout", decoders.stdout.end());
       emitText("stderr", decoders.stderr.end());
+      const helperFailed = !posix && exitInfo?.code === HELPER_FAILURE_EXIT;
+      if (helperFailed) emitText("stderr", "The T-Assistance helper could not run this command.\n");
       this.running.delete(entry);
       h.onExit({
         exitCode: exitInfo?.code ?? null,
@@ -326,6 +335,7 @@ export class ShellRunner {
         timedOut,
         cancelled,
         truncated,
+        ...(helperFailed ? { helperFailed: true } : {}),
         durationMs: Math.max(0, this.now() - started),
         stdoutBytes,
         stderrBytes,
