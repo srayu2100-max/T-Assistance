@@ -79,6 +79,15 @@ function expectedHelperPlatform(p: NodeJS.Platform): "windows" | "macos" | "linu
 }
 
 /** Screen view and remote control for the agent (design D1, D2, D10; M1). One viewer at a time. */
+/**
+ * The helper refuses to start on an operating system it does not support (macOS below 13.3). Its fixed text says what
+ * to do, so the technician gets it instead of a bare "helper unavailable" (review L16). Any other failure stays bare.
+ */
+export function osRefusal(startError: string): string | undefined {
+  const m = /^the helper refused to start: os_unsupported: (.*)$/s.exec(startError);
+  return m?.[1] ? sanitizeForDisplay(m[1], 200) : undefined;
+}
+
 export class ScreenService {
   private helper?: HelperClient;
   private stream?: Stream;
@@ -195,7 +204,7 @@ export class ScreenService {
     const e = await this.ensureHelper();
     if (e) {
       this.h.log.append({ type: "helper_start_failed", participantId: pid, outcome: "failure", detail: { reason: e } });
-      return this.err(pid, "helper_unavailable", id);
+      return this.err(pid, "helper_unavailable", id, osRefusal(e));
     }
     this.toHelper({ t: "displays" });
     const r = await this.expect((m) => m.t === "displays" || m.t === "error", this.h.helperAnswerTimeoutMs ?? 5000);
@@ -234,7 +243,7 @@ export class ScreenService {
       const e = await this.ensureHelper();
       if (e) {
         this.h.log.append({ type: "helper_start_failed", participantId: pid, outcome: "failure", detail: { reason: e } });
-        return this.err(pid, "helper_unavailable", id);
+        return this.err(pid, "helper_unavailable", id, osRefusal(e));
       }
       opId = randomUUID();
       const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "view", op: "screen.view", summary: { op: "screen.view", display: req.display } });
