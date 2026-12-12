@@ -531,14 +531,24 @@ The agent's local log mirrors them with linkId only.
 
 **Scope:** D-W1–D-W6 and D-W8–D-W9; section 5's code e-mail; the Downloads page's two buttons.
 
-**W1a, web (Talio):**
-- Worker routes;
-- `help.lookup`, `link.status` and `join {link}`;
-- `ta.join_link` and the migration;
+**W1a, web (Talio), as built (commits 13979a4 / Talio 6e09f6b, then the review fixes):**
+- Worker routes (`/help`, `/help/`, `/help.html`; frame protection);
+- `help.lookup` (a right code returns the tenant, company, technician name and Talio username; failures share the join windows; successful lookups have their own per-address window and only the first one per session is audited);
+- `ta.join_link` and the migration (groundwork, not applied by W1a);
 - the help page's code-first mode;
+- `invite-text.ts` (one-button code e-mail).
+
+**Moved from W1a to W1b** (they need the tenant-less support build and the published packages, so W1b's acceptance owns them):
+- `link.status` and `join {link}` (with `ta.find_link` / `ta.join_link` use);
 - `dl.html`;
-- `invite-text.ts`;
 - `downloads.js` with `supportDownload`.
+
+> **Deployment note (review H1, on hold).** W1a changes the e-mail and the page so that "Download support app" is the main action.
+> Until W1b is done and the support builds are published (the bucket `tassist-downloads` is empty today, and the generic agent needs
+> a `tenant` in its config), that button leads nowhere useful. Therefore the e-mail and page main action are NOT changed now and
+> the talio-tassist invite change and the new `help.html` are NOT deployed before W1b. `help.lookup` and the Worker routes may ship
+> alone. `/download/agent-mac-intel` keeps pointing at the x64 zip until a universal Mac build is published (`MAC_UNIVERSAL` in
+> `app/downloads.js`, one switch, same change as the publication).
 
 **W1b, agent and package (T-Assistance):**
 - `download.ts`;
