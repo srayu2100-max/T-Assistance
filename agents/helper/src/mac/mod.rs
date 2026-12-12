@@ -6,6 +6,7 @@ mod banner;
 mod capture;
 mod cg;
 mod input;
+mod sck;
 
 pub use banner::run_main_loop;
 

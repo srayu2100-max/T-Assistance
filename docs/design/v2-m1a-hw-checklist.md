@@ -6,11 +6,18 @@ CI (`npm test`, `cargo test --workspace`). Everything under "Real hardware" has 
 
 ## Deviations from the design text
 
-- Encoding is JPEG only in the helper (pure Rust `jpeg-encoder`), not WIC or ImageIO, and there is no H.264
-  (Media Foundation or VideoToolbox) encoder yet. H.264 is covered by fixtures: the fake helper sends an Annex B stream
-  and the console decoder (WebCodecs) and the channel framing handle it. The helper says `encoders: ["jpeg"]`.
+- Encoding: H.264 (Annex B, baseline-compatible, screen-content mode) through Cisco's OpenH264 (BSD), on every OS,
+  instead of Media Foundation and VideoToolbox. The helper loads Cisco's own binary at run time (`TA_OPENH264`, or a
+  `libopenh264-*`/`openh264-*` file next to the helper) and checks its SHA-256 against the released builds; a copy
+  compiled from source would not carry Cisco's patent licence, so tests compile it but the shipped helper never does.
+  Without the library the helper advertises JPEG only (pure Rust `jpeg-encoder`, always available, not WIC/ImageIO).
+  The installer must download Cisco's library at install time (https://www.openh264.org/faq.html). Resolution is
+  limited by OpenH264 to 3840x2160; larger captures use JPEG.
 - Windows capture is GDI `BitBlt`, not DXGI Desktop Duplication.
-- macOS capture is `CGDisplayCreateImage` (CoreGraphics), not ScreenCaptureKit; it is deprecated from macOS 15.
+- macOS capture is ScreenCaptureKit (`SCScreenshotManager`, macOS 14 and later). Below 14 it uses
+  `CGDisplayCreateImage` (works to macOS 13, deprecated in 15), and also when ScreenCaptureKit fails for one frame.
+  ScreenCaptureKit exists from 12.3 but its screenshot call only from 14, and the framework is linked strongly: decide
+  the minimum macOS version before release (a weak link is needed to start on macOS below 12.3).
 - One viewer at a time. `screen.quality` changes the frame rate while capturing; the width applies at the next start.
 - macOS `DisplayInfo` mixes units: `x`, `y` in points, `width`, `height` in pixels of the captured image.
 - Not in this step (M1-B): the console UI, Talio embedding, and the Chrome end-to-end spec (acceptance items 4 and 5).
@@ -65,6 +72,18 @@ audit order and content. Full stack over loopback WebRTC with a fake helper: fra
    scroll direction on a mouse and with natural scrolling on.
 10. Secure input fields (password boxes) and the login window: what the view shows and whether input is dropped.
 11. Stopping: Stop button and killing the helper release held keys and buttons.
+
+## Added by the M1-A review (L2, M1, M2)
+
+- L2: the banner must say "controlling" before the first click arrives (watch with a slow banner update).
+- A full-screen video or another top-most window can cover the banner: play one, then start viewing.
+- Windows 10 before 2004: `WDA_EXCLUDEFROMCAPTURE` is not available; the banner shows black in the capture.
+- macOS ScreenCaptureKit: 14 and 15 (permission prompts, the re-confirmation, frame rate and CPU at 5, 10, 15 fps on
+  Retina and external displays), 13 (CoreGraphics fallback), the next macOS beta; the banner is absent from the frames
+  (`sharingType = none` must be honoured by ScreenCaptureKit); HDR displays (pixel format error message).
+- H.264 on all three platforms: Cisco library found and loaded from the install location; a wrong or missing file gives
+  JPEG; WAN bandwidth and latency with H.264 and with JPEG over a home-internet path; keyframe recovery after packet
+  loss on the console (`screen.keyframe`); 4K display (JPEG fallback above 3840x2160).
 
 ## Both
 

@@ -2,11 +2,13 @@
 //! step does not use (see docs/design/v2-m1a-hw-checklist.md); it works through macOS 15 with the Screen Recording
 //! permission, and the permission check below makes a missing grant a clear, recoverable state.
 
-use super::cg;
+use super::{cg, sck};
 use crate::platform::*;
 
 #[derive(Default)]
-pub struct CgCapture;
+pub struct CgCapture {
+    sck: sck::Sck,
+}
 
 fn infos(list: &[cg::Disp]) -> Vec<DisplayInfo> {
     list.iter()
@@ -39,6 +41,15 @@ impl Capture for CgCapture {
         }
         let list = cg::displays();
         let d = list.get(display.id as usize).ok_or(CaptureError::NoDisplay)?;
+        // ScreenCaptureKit where it has the screenshot call (macOS 14 and later); CoreGraphics before that, and when
+        // ScreenCaptureKit fails (a frame lost is better than a stream lost).
+        if sck::available() {
+            match self.sck.grab(d.cg, d.w_px, d.h_px) {
+                Ok((width, height, bgra)) => return Ok(RawFrame { width, height, bgra }),
+                Err(sck::SckError::Permission) => return Err(CaptureError::Permission),
+                Err(sck::SckError::Failed(_)) => {}
+            }
+        }
         match cg::grab(d.cg) {
             Ok((width, height, bgra)) => Ok(RawFrame { width, height, bgra }),
             Err(cg::GrabError::Format(m)) => Err(CaptureError::Failed(m)),

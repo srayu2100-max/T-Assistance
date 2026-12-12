@@ -138,21 +138,33 @@ pub enum GrabError {
 /// One screenshot as tightly packed B, G, R, A rows. CGDisplayCreateImage returns nothing without the Screen
 /// Recording permission (macOS 10.15 and later), which the caller reports as a permission problem.
 pub fn grab(id: CGDirectDisplayID) -> Result<(u32, u32, Vec<u8>), GrabError> {
-    unsafe {
-        let img = CGDisplayCreateImage(id);
-        if img.is_null() {
-            return Err(GrabError::Failed);
-        }
+    let img = unsafe { CGDisplayCreateImage(id) };
+    if img.is_null() {
+        return Err(GrabError::Failed);
+    }
+    unsafe { read_image(img, true) }
+}
+
+/// Copies the pixels of a `CGImage` as tightly packed B, G, R, A rows. With `release` the image is released after.
+///
+/// # Safety
+/// `img` must be a valid `CGImageRef`.
+pub unsafe fn read_image(img: CGImageRef, release: bool) -> Result<(u32, u32, Vec<u8>), GrabError> {
+    {
         let (w, h, stride, bpp, info) = (CGImageGetWidth(img), CGImageGetHeight(img), CGImageGetBytesPerRow(img), CGImageGetBitsPerPixel(img), CGImageGetBitmapInfo(img));
         // 32 bits per pixel with 32-bit little-endian byte order (kCGBitmapByteOrder32Little) is B, G, R, A in memory.
         let little32 = info & 0x7000 == 0x2000;
         if bpp != 32 || !little32 || w == 0 || h == 0 || stride < w * 4 {
-            CGImageRelease(img);
+            if release {
+                CGImageRelease(img);
+            }
             return Err(GrabError::Format(format!("unexpected pixel format ({bpp} bpp, bitmap info {info:#x})")));
         }
         let data = CGDataProviderCopyData(CGImageGetDataProvider(img));
         if data.is_null() {
-            CGImageRelease(img);
+            if release {
+                CGImageRelease(img);
+            }
             return Err(GrabError::Failed);
         }
         let len = CFDataGetLength(data).max(0) as usize;
@@ -166,7 +178,9 @@ pub fn grab(id: CGDirectDisplayID) -> Result<(u32, u32, Vec<u8>), GrabError> {
             }
         }
         CFRelease(data);
-        CGImageRelease(img);
+        if release {
+            CGImageRelease(img);
+        }
         if out.is_empty() {
             return Err(GrabError::Failed);
         }
