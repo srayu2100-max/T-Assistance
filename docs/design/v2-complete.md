@@ -1268,6 +1268,10 @@ shows the same:
 
 ### ME. E-mail invitations (W)
 
+- **Owner decision (binding for ME and every later invitation change):**
+  - The invitation e-mail must be short: only the code or link and how to install (3 or 4 steps), with no long
+    explanation.
+  - Download links are Talio URLs (`talioenterprisesuite.cloud/download/...`), never GitHub.
 - **Scope:**
   - D16: `sessions.email-invite`, `sessions.invite-copied`, `directory.people`, the template in the vendored
     `invite-text.ts`, the settings fields `invite_domains` and `agent_download_url`;
