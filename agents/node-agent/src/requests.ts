@@ -240,8 +240,9 @@ export class RequestHandler {
         },
         onExit: (x) => {
           this.send(pid, { t: "shell.exit", id, exitCode: x.exitCode, signal: x.signal, timedOut: x.timedOut, truncated: x.truncated, durationMs: x.durationMs });
-          const outcome = x.timedOut ? "timed_out" : x.cancelled ? "cancelled" : "completed";
+          const outcome = x.timedOut ? "timed_out" : x.cancelled ? "cancelled" : x.helperFailed ? "failed" : "completed";
           this.h.opResult(opId, outcome, {
+            ...(x.helperFailed ? { errorCode: "helper_unavailable" } : {}),
             exitCode: x.exitCode,
             signal: x.signal,
             durationMs: x.durationMs,
@@ -253,7 +254,7 @@ export class RequestHandler {
             type: "shell_finished",
             participantId: pid,
             outcome: outcome === "completed" ? "success" : "failure",
-            detail: { outcome, exitCode: x.exitCode, durationMs: x.durationMs, stdoutBytes: x.stdoutBytes, stderrBytes: x.stderrBytes, truncated: x.truncated },
+            detail: { outcome, ...(x.helperFailed ? { errorCode: "helper_unavailable" } : {}), exitCode: x.exitCode, durationMs: x.durationMs, stdoutBytes: x.stdoutBytes, stderrBytes: x.stderrBytes, truncated: x.truncated },
           });
         },
       },

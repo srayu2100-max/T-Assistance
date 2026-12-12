@@ -186,6 +186,26 @@ describe("ShellRunner on Windows (fake helper spawn)", () => {
   });
 });
 
+describe("helper failure is not a command failure (L3)", () => {
+  it("exit 0x7A55 is reported as helperFailed with a stderr note; an ordinary exit 1 is not", async () => {
+    const { runner, shellCalls } = rig();
+    await runner.selfCheck();
+    let err = "";
+    const exits: ShellExit[] = [];
+    runner.start({ participantId: "p", id: "x", shell: "cmd", command: "dir" }, { onOutput: (_s, d) => (err += d), onExit: (e) => exits.push(e) });
+    const c = shellCalls()[0]!.child;
+    c.emit("exit", 0x7a55, null);
+    c.emit("close", 0x7a55, null);
+    expect(exits[0]).toMatchObject({ exitCode: 0x7a55, helperFailed: true });
+    expect(err).toMatch(/helper could not run/);
+    const one = start(runner, "exit 1", "cmd", "y");
+    const c2 = shellCalls()[1]!.child;
+    c2.emit("exit", 1, null);
+    c2.emit("close", 1, null);
+    expect(one.exits[0]!.helperFailed).toBeUndefined();
+  });
+});
+
 describe("quoteWindowsArg", () => {
   it("follows the CRT rules", () => {
     expect(quoteWindowsArg("plain")).toBe("plain");
