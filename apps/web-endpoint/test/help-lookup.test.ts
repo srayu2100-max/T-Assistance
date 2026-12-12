@@ -55,7 +55,8 @@ describe("helpLookup", () => {
   it("maps 404, 429, other statuses, network errors and odd answers to one plain message each", async () => {
     const msg = async (f: typeof fetch) => { const r = await helpLookup(f, "https://x", "482915736"); return r.ok ? "" : r.message; };
     expect(await msg(reply(404, { error: "not_found" }))).toMatch(/not valid|expired|already used/);
-    expect(await msg(reply(429, {}))).toMatch(/Too many/);
+    expect(await msg(reply(429, {}))).toMatch(/Too many.*Wait/);
+    expect(await msg(reply(429, { error: "rate_limited", message: "Too many download links for this session" }))).toBe("This code has been looked up too many times. Ask IT for a new code.");
     expect(await msg(reply(500))).toMatch(/refused/);
     expect(await msg((async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toMatch(/Could not reach/);
     expect(await msg(reply(200, { ...found, token: "x" }))).toMatch(/Unexpected/);

@@ -36,7 +36,12 @@ export async function helpLookup(fetchFn: typeof fetch, baseUrl: string, code: s
       credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15_000) });
   } catch { return { ok: false, message: "Could not reach the support server." }; }
   if (res.status === 404) return { ok: false, message: "That code is not valid, has expired, or was already used. Ask IT for a new code." };
-  if (res.status === 429) return { ok: false, message: "Too many attempts. Wait a few minutes and try again." };
+  if (res.status === 429) {
+    // The function says "download links" when THIS code was looked up too often (five links per session): waiting does not help, IT must start a new session.
+    const b = (await res.json().catch(() => null)) as { message?: unknown } | null;
+    if (b && typeof b.message === "string" && /download links/i.test(b.message)) return { ok: false, message: "This code has been looked up too many times. Ask IT for a new code." };
+    return { ok: false, message: "Too many attempts. Wait a few minutes and try again, or ask IT for a new code." };
+  }
   if (!res.ok) return { ok: false, message: `The support server refused the request (${res.status}).` };
   const parsed = safeParse(HelpLookupResponseSchema, await res.json().catch(() => null));
   if (!parsed.ok) return { ok: false, message: "Unexpected answer from the support server." };
