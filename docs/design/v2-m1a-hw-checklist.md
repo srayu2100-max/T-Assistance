@@ -52,6 +52,17 @@ audit order and content. Full stack over loopback WebRTC with a fake helper: fra
 9. Typed text through `text` events: Thai, Lao, accented French, emoji, and an IME composition in progress.
 10. Mouse: all three buttons, wheel (direction), horizontal wheel, drag, double click timing.
 11. Helper under a standard user and under a standard user with the agent running elevated.
+12. Windows N or KN edition without the Media Feature Pack, and Windows Server (with and without Media Foundation, and
+    Server Core): `ta-helper.exe` starts, `hello` says why H.264 is unavailable ("Media Foundation is not installed
+    ..."), and the stream is JPEG. (`mfplat.dll` is resolved at run time, review H1; CI checks the import table of the
+    exe with `agents/scripts/check-win-imports.sh`, but only a real N edition proves the loader accepts it.)
+13. Media Foundation encoder (review M7): the software MFT gives one output per input (the loop now drains until
+    `NEED_MORE_INPUT` and handles a stream change, so confirm it never fires); a forced key frame comes out on the next
+    frame; with the GOP size set to 5 x fps the periodic keyframe arrives without the force call; the latency of the
+    picture after the last change on a still screen (is one frame held back?); the stderr lines "Media Foundation:
+    ... failed" for any `ICodecAPI` setting this MFT refuses. Constrained Baseline accepted (else the log says Baseline).
+14. Encoder failure mid-stream (review M6): change the display mode, or sleep and wake, while streaming H.264. The helper
+    opens the encoder again once and the stream continues with a keyframe; if that fails, the capture ends with `error`.
 
 ## Real hardware: macOS (Apple silicon and Intel; 13, 14, 15)
 
