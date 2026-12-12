@@ -72,6 +72,10 @@ export const LIMITS = {
   linkTtlMinMin: 15,
   helpLinkTtlMin: 15,
   linksPerSession: 5,
+  /** A link join waits for the technician's Start this many minutes, then the session expires (D-W7). */
+  startTimeoutMin: 10,
+  joinTicketBytes: 512,
+  usedLinksKept: 50,
   /** Per participant and per kind (commit_request, offer): 1 every signalRoundIntervalMs, burst signalRoundBurst. */
   signalRoundIntervalMs: 2000,
   signalRoundBurst: 2,

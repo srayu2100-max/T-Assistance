@@ -116,6 +116,13 @@ export const AUDIT_EVENT_TYPES = [
   "audit_exported",
   "seal_test_sent",
   "help_lookup",
+  // ---- ways to help, W1b (design v2-ways-to-help section 8) ----
+  "link_emailed",
+  "link_opened",
+  "link_join_failed",
+  "link_revoked",
+  "session_started",
+  "endpoint_rejected",
 ] as const;
 
 /** The single source for which capability an operation needs (used by the agent and both servers). */
