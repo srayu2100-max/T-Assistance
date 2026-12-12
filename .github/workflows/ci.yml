@@ -19,11 +19,13 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  agent-core:
+  agent-rust:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: agents/core
+        working-directory: agents
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo test --workspace
+      - run: cargo check --target x86_64-pc-windows-gnu -p ta-helper
