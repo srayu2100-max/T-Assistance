@@ -62,6 +62,13 @@ export const LIMITS = {
   joinFailureWindowSeconds: 15 * 60,
   joinFailuresGlobalPerMinute: 200,
   joinGlobalLockoutSeconds: 60,
+  // help.lookup shares the join failure windows above (design v2-ways-to-help D-W1, item 54).
+  /** Way 2 (W2) values, fixed here so the agent and the function agree: e-mailed link life (minutes), its range, links per session. */
+  linkTtlMinDefault: 60,
+  linkTtlMinMax: 240,
+  linkTtlMinMin: 15,
+  helpLinkTtlMin: 15,
+  linksPerSession: 5,
   /** Per participant and per kind (commit_request, offer): 1 every signalRoundIntervalMs, burst signalRoundBurst. */
   signalRoundIntervalMs: 2000,
   signalRoundBurst: 2,

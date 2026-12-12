@@ -38,6 +38,20 @@ export const TaSendResponseSchema = so({
 /** The answer to an op_authorize travels in the send reply, as `results[i].result`. */
 export const TaOpAuthorizeResponseSchema = so({ type: z.literal("op_authorized"), opId: z.string(), ok: z.boolean(), reason: z.string().optional() });
 
+/**
+ * Public, no auth (design v2-ways-to-help D-W1): the page on `/help` posts the code (in the BODY, never in an address) and
+ * learns which company and technician it belongs to. It does not use the code up and returns nothing secret: the tenant key
+ * is printed in every help link already. Failures answer one identical 404 and count like join failures.
+ */
+export const HelpLookupRequestSchema = so({ code: z.string().min(1).max(32) });
+export const HelpLookupResponseSchema = so({
+  tenant: z.string().regex(/^[A-Za-z2-7]{16}$/),
+  company: z.string().min(1).max(LIMITS.displayNameChars),
+  technician: so({ displayName: z.string().min(1).max(LIMITS.displayNameChars), account: z.string().max(LIMITS.displayNameChars).optional() }),
+});
+export type HelpLookupRequest = z.infer<typeof HelpLookupRequestSchema>;
+export type HelpLookupResponse = z.infer<typeof HelpLookupResponseSchema>;
+
 export type TaJoinRequest = z.infer<typeof TaJoinRequestSchema>;
 export type TaPollResponse = { msgs: Array<{ id: number; msg: ServerToClient }>; next: number; live: boolean };
 export type TaSendRequest = { msgs: ClientToServer[] };

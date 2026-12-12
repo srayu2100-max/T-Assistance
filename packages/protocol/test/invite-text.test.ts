@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InviteTextError, buildInviteText, formatInviteExpiry, groupCode, type InviteInput } from "../src/index.js";
+import { HELP_URL, InviteTextError, buildInviteText, formatInviteExpiry, groupCode, type InviteInput } from "../src/index.js";
 
 const base: InviteInput = {
   lang: "en",
@@ -9,85 +9,61 @@ const base: InviteInput = {
   code: "123456789",
   expiresAt: "2026-12-12T07:30:00Z",
   timeZone: "Asia/Bangkok",
-  joinUrl: "https://talioenterprisesuite.cloud/help.html#t=ABCDEFGHIJKLMNOP",
 };
 
-describe("invite text (D16, short form)", () => {
-  it("has the grouped code, expiry, join link, Talio download links and 4 steps", () => {
+describe("invite text (v2 ways to help: one button, three steps)", () => {
+  it("has the grouped code, expiry, the one help link and 3 steps; no company key", () => {
     const { subject, text } = buildInviteText(base);
-    expect(subject).toContain("Example Hotel");
+    expect(subject).toBe("IT support: your help code (Example Hotel)");
     expect(text).toContain("123 456 789");
     expect(text).not.toContain("123456789");
     expect(text).toContain("2026-12-12 14:30 (Asia/Bangkok)");
     expect(text).toContain("Alex Example");
     expect(text).toContain("alex.example");
-    expect(text).toContain(base.joinUrl);
-    expect(text).toContain("https://talioenterprisesuite.cloud/download/agent-windows");
-    expect(text).toContain("https://talioenterprisesuite.cloud/download/agent-mac\n");
-    expect(text).toContain("https://talioenterprisesuite.cloud/download/agent-mac-intel");
+    expect(text).toContain(`Download support app: ${HELP_URL}`);
+    expect(HELP_URL).toBe("https://talioenterprisesuite.cloud/help");
     expect(text).toContain("IT will never ask you to install other remote tools.");
-    expect(text.match(/^[1-4]\. /gm)).toHaveLength(4);
+    expect(text.match(/^[1-3]\. /gm)).toHaveLength(3);
+    expect(text).not.toMatch(/^4\. /m);
     expect(text).not.toMatch(/github/i);
+    expect(text).not.toContain("/download/agent-");
+    expect(text).not.toMatch(/#t=|[A-Z2-7]{16}/);
   });
 
-  it("is laid out for Talio's mail frame: one paragraph per item, join line is a button line", () => {
-    for (const [lang, button] of [["en", "Join and type the code"], ["th", "เข้าร่วมแล้วพิมพ์รหัส"], ["lo", "ເຂົ້າຮ່ວມ ແລ້ວພິມລະຫັດ"]] as const) {
+  it("is laid out for Talio's mail frame: one paragraph per item, the button line, the large-box line", () => {
+    for (const [lang, button] of [["en", "Download support app"], ["th", "ดาวน์โหลดแอปช่วยเหลือ"], ["lo", "ດາວໂຫຼດແອັບຊ່ວຍເຫຼືອ"]] as const) {
       const { text } = buildInviteText({ ...base, lang });
-      expect(text).not.toContain("Join link");
       const paras = text.split(/\n{2,}/);
       const sections = lang === "en" ? 1 : 2;
       expect(paras).toHaveLength(sections * 6 + (sections - 1));
       const sec = paras.slice(0, 6);
       expect(sec[1]).toMatch(/^[^:\n]+: 123 456 789$/);
       expect(sec[2]).toMatch(/^[^:\n]+: 2026-12-12 14:30 \(Asia\/Bangkok\)$/);
-      expect(sec[3]).toBe(`${button}: ${base.joinUrl}`);
+      expect(sec[3]).toBe(`${button}: ${HELP_URL}`);
       expect(button.length).toBeGreaterThanOrEqual(2);
       expect(button.length).toBeLessThanOrEqual(40);
       expect(button).not.toContain(":");
-      expect(sec[4]!.split("\n")).toHaveLength(8);
-      expect(sec[4]).toContain("Mac (Apple): https://talioenterprisesuite.cloud/download/agent-mac\n");
-      expect(sec[4]).toContain("Mac (Intel): https://talioenterprisesuite.cloud/download/agent-mac-intel");
+      expect(sec[4]!.split("\n")).toHaveLength(3);
       expect(sec[5]).toMatch(/IT|ไอที|ໄອທີ/);
     }
   });
 
-  it("is short: under 1 000 characters in English", () => {
-    expect(buildInviteText(base).text.length).toBeLessThan(1000);
+  it("is short: under 900 characters in English", () => {
+    expect(buildInviteText(base).text.length).toBeLessThan(900);
   });
 
-  it("every link in the text is on the Talio host", () => {
+  it("exactly one https URL per language block, equal to HELP_URL", () => {
     for (const lang of ["en", "th", "lo", "la"] as const) {
       const urls = buildInviteText({ ...base, lang }).text.match(/https?:\/\/[^\s]+/g) ?? [];
-      expect(urls.length).toBe(lang === "en" ? 4 : 8);
-      for (const u of urls) expect(new URL(u).hostname).toBe("talioenterprisesuite.cloud");
+      expect(urls).toHaveLength(lang === "en" ? 1 : 2);
+      for (const u of urls) expect(u).toBe(HELP_URL);
     }
   });
 
-  it("rejects join links that are not on the Talio site", () => {
-    for (const joinUrl of [
-      "https://github.com/example-org/example-repo/releases",
-      "https://example.test/help.html#t=A",
-      "https://talioenterprisesuite.cloud.example.test/help.html",
-      "https://nottalioenterprisesuite.cloud/help.html",
-      "https://talioenterprisesuite.cloud@example.test/help.html",
-      "https://user:pw@talioenterprisesuite.cloud/help.html",
-      "https://talioenterprisesuite.cloud:8443/help.html",
-      "http://talioenterprisesuite.cloud/help.html",
-      "javascript:alert(1)",
-      "not a url",
-      "https://talioenterprisesuite.cloud/a b",
-    ]) {
-      expect(() => buildInviteText({ ...base, joinUrl }), joinUrl).toThrow(InviteTextError);
-    }
-    expect(buildInviteText({ ...base, joinUrl: "https://acme.talioenterprisesuite.cloud/help.html#t=A" }).text).toContain("acme.talioenterprisesuite.cloud");
-  });
-
-  it("the join link never carries the code, in any form (L6)", () => {
-    const h = "https://talioenterprisesuite.cloud/help.html";
-    for (const tail of ["#t=A&c=123456789", "?c=123%20456%20789", "?c=123-456-789", "#123.456.789", "?c=123+456+789", "?c=%31%32%33%34%35%36%37%38%39", "?c=123%2520456%2520789"]) {
-      expect(() => buildInviteText({ ...base, joinUrl: h + tail }), tail).toThrow(InviteTextError);
-    }
-    expect(() => buildInviteText({ ...base, joinUrl: h + "#t=ABC12345678" })).not.toThrow();
+  it("the code is in the box line only, never in any address", () => {
+    const { text } = buildInviteText(base);
+    for (const line of text.split("\n")) if (/https?:\/\//.test(line)) expect(line).not.toMatch(/\d{3}/);
+    expect(text.match(/123 456 789/g)).toHaveLength(1);
   });
 
   it("Thai first with English below; Lao the same", () => {

@@ -474,3 +474,16 @@ describe("review L1 to L4 and info items", () => {
     expect(hours("08:00", "08:00")).toBe(false);
   });
 });
+
+describe("help.lookup schemas (way 1)", () => {
+  it("accepts a code and a plain answer; refuses extra keys", async () => {
+    const { HelpLookupRequestSchema, HelpLookupResponseSchema } = await import("../src/index.js");
+    expect(HelpLookupRequestSchema.safeParse({ code: "482915736" }).success).toBe(true);
+    expect(HelpLookupRequestSchema.safeParse({ code: "482915736", tenant: "AAAAAAAAAAAAAAAA" }).success).toBe(false);
+    expect(HelpLookupRequestSchema.safeParse({ code: "" }).success).toBe(false);
+    const ok = { tenant: "AAAAAAAAAAAAAAAA", company: "Riverside Hotel", technician: { displayName: "Somchai P.", account: "somchai.p" } };
+    expect(HelpLookupResponseSchema.safeParse(ok).success).toBe(true);
+    expect(HelpLookupResponseSchema.safeParse({ ...ok, token: "x" }).success).toBe(false);
+    expect(HelpLookupResponseSchema.safeParse({ ...ok, tenant: "short" }).success).toBe(false);
+  });
+});
