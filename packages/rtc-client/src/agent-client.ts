@@ -516,7 +516,7 @@ export class AgentClient {
     ch.binaryType = "arraybuffer";
     ch.onmessage = (e) => {
       if (typeof e.data === "string") return;
-      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : ArrayBuffer.isView(e.data) ? new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength) : undefined;
+      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data.slice(0)) : ArrayBuffer.isView(e.data) ? new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice() : undefined;
       if (bytes) for (const cb of this.screenChunkHandlers) cb(bytes);
     };
     this.screenChannel = ch;
@@ -825,8 +825,9 @@ export class AgentClient {
     channel.onmessage = (e) => {
       const d = e.data as unknown;
       let chunk: Uint8Array | undefined;
-      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d);
-      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      // Copy on arrival: the channel may reuse the delivered buffer while the chunk waits in a queue (review L3).
+      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d.slice(0));
+      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice();
       if (!chunk) return;
       if (!sink.buffer) {
         // Before file.pull.offer: keep it, but never more than a sane amount.

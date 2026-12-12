@@ -108,6 +108,31 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     await until(() => ofType(rig!, "file_push_finished").length === 8, 4000, "8 push audits");
   }, 60_000);
 
+  it("(L3) several 3 MiB pushes and pulls in parallel all match their hashes", async () => {
+    rig = await startRig();
+    const dest = join(rig.home, "Downloads", "T-Assistance");
+    const files = Array.from({ length: 4 }, () => new Uint8Array(randomBytes(3 * 1024 * 1024)));
+    // concurrency is limited by the agent; whatever it admits must be byte exact, and nothing may corrupt silently
+    const results = await Promise.allSettled(files.map((f, i) => rig!.client.push(`par-${i}.bin`, f)));
+    let ok = 0;
+    results.forEach((r, i) => {
+      if (r.status !== "fulfilled") return;
+      ok++;
+      expect(sha(readFileSync(join(dest, r.value.savedAs)))).toBe(sha(files[i]!));
+    });
+    expect(ok).toBeGreaterThanOrEqual(1);
+    for (const r of results) if (r.status === "rejected") expect((r.reason as AgentError).code).not.toBe("hash_mismatch");
+    // sequential rounds, then pulls
+    for (let i = 0; i < 4; i++) {
+      const f = new Uint8Array(randomBytes(3 * 1024 * 1024));
+      const r = await rig.client.push(`seq3-${i}.bin`, f);
+      expect(sha(readFileSync(join(dest, r.savedAs)))).toBe(sha(f));
+    }
+    const pulls = await Promise.allSettled([0, 1, 2].map((i) => rig!.client.pull(join(dest, `seq3-${i}.bin`))));
+    for (const [i, r] of pulls.entries()) if (r.status === "fulfilled") expect(sha(r.value.data)).toBe(sha(readFileSync(join(dest, `seq3-${i}.bin`))));
+    else expect((r.reason as AgentError).code).not.toBe("hash_mismatch");
+  }, 120_000);
+
   it("push with an unsafe name or too-large size is refused", async () => {
     rig = await startRig({ config: { maxFileBytes: 1000 } });
     expect((await rejects(rig.client.push("../evil", new Uint8Array(3)))).code).toBe("unsafe_path");

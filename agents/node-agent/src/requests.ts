@@ -388,8 +388,9 @@ export class RequestHandler {
     channel.onmessage = (e) => {
       const d = e.data as unknown;
       let chunk: Uint8Array | undefined;
-      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d);
-      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      // Copy on arrival: the channel may reuse the delivered buffer while the chunk waits in a queue (review L3).
+      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d.slice(0));
+      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice();
       if (!chunk || chunk.length > LIMITS.fileChunkBytes * 4) {
         void this.failPush(st, "bad_request");
         return;
