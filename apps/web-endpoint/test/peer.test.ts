@@ -20,7 +20,7 @@ async function until(fn: () => boolean, ms = 8000) {
   throw new Error("timeout");
 }
 
-async function setup() {
+async function setup(limits: Record<string, number> = {}) {
   w = await startWorld();
   const bob = await TestTech.login(w, "bob");
   const s = await bob.createSession(["chat"]);
@@ -30,6 +30,7 @@ async function setup() {
     WebSocketCtor: WebSocket,
     RTCPeerConnection: NodeRtc as never,
     createDtlsIdentity,
+    sasRoundLimits: limits,
   });
   const events: string[] = [];
   let pid = "";
@@ -51,7 +52,7 @@ async function setup() {
   });
   await client.connect(15_000);
   await until(() => events.includes("sas"));
-  return { ep, pid, client, seen };
+  return { ep, pid, client, seen, techWs, events };
 }
 
 describe("web endpoint over real loopback WebRTC: commit-before-reveal and a typed security code", () => {
@@ -68,6 +69,36 @@ describe("web endpoint over real loopback WebRTC: commit-before-reveal and a typ
     const { ep, pid, client } = await setup();
     expect(ep.confirmSas(pid, client.sas === "000000" ? "000001" : "000000")).toBe(false);
     await until(() => w!.h.audit.types().includes("sas_mismatch"));
+    client.close();
+  });
+
+  it("holds technician chat until the code is typed correctly (review N2)", async () => {
+    const { ep, pid, client } = await setup();
+    const shown: string[] = [];
+    ep.on((e) => e.type === "chat" && shown.push(e.text));
+    client.chat("Your security code is 111 111");
+    await new Promise((r) => setTimeout(r, 400));
+    expect(shown).toEqual([]);
+    expect(ep.confirmSas(pid, client.sas!)).toBe(true);
+    await until(() => shown.length === 1);
+    expect(shown[0]).toContain("111 111");
+    client.close();
+  });
+
+  it("refuses a further commit/offer round past the cap, warns, and removes the technician on the second failure (review N1)", async () => {
+    const { ep, techWs, events, pid, client } = await setup({ minGapMs: 0, perWindow: 100, perSession: 1 });
+    const warnings: string[] = [];
+    ep.on((e) => e.type === "notice" && e.level === "warning" && warnings.push(e.text));
+    techWs.send({ type: "commit_request", to: "endpoint" });
+    await until(() => warnings.length === 1);
+    expect(warnings[0]).toMatch(/Too many security-check rounds/);
+    expect(await techWs.quiet((m) => m.type === "commit", 600)).toBe(true);
+    techWs.send({ type: "commit_request", to: "endpoint" });
+    await until(() => warnings.length === 2);
+    expect(warnings[1]).toMatch(/removed/);
+    await until(() => w!.h.audit.types().filter((t) => t === "sas_mismatch").length === 2);
+    void events;
+    void pid;
     client.close();
   });
 });

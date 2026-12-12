@@ -82,7 +82,7 @@ describe("SAS commit-before-reveal (review H1)", () => {
     await until(() => audit(rig!).some((e) => e.type === "session_ended"), 8000, "session ended after the second mismatch");
     expect(audit(rig).filter((e) => e.type === "sas_mismatch")).toHaveLength(2);
     await until(() => !rig!.agent.policy.has(rig!.participantId), 4000, "agent forgot the participant");
-    expect(rig.ui.notices.some((n) => /again/.test(n.text))).toBe(true);
+    expect(rig.ui.notices.some((n) => /failed for .* again/.test(n.text))).toBe(true);
   });
 
   it("a peer that merely closes sends sas_reset, which the audit log does not count as a mismatch", async () => {
@@ -92,4 +92,48 @@ describe("SAS commit-before-reveal (review H1)", () => {
     await rig.techWs.waitFor((m) => m.session?.participants.some((p: { sasConfirmed: boolean }) => p.sasConfirmed === false));
     expect(audit(rig).filter((e) => e.type === "sas_mismatch")).toHaveLength(0);
   });
+});
+
+describe("commit/offer rounds are rationed (review N1)", () => {
+  /**
+   * An interceptor that keeps both legs consistent: every round it asks the endpoint for a fresh commitment,
+   * then makes an offer from a brand new certificate, which is exactly what an online grind does.
+   */
+  async function round(r: Rig): Promise<"answered" | "silent"> {
+    const c = clientVia(r);
+    const outcome = await c.connect(2500).then(
+      () => "answered" as const,
+      () => "silent" as const,
+    );
+    c.close();
+    return outcome;
+  }
+
+  it("the agent stops answering after the per-session cap, warns, closes the peer and counts a mismatch", async () => {
+    rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 0, perWindow: 100, perSession: 3 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) results.push(await round(rig));
+    expect(results).toEqual(["answered", "answered", "answered"]);
+    // round 4 gets no commitment at all: nothing for the interceptor to work with
+    expect(await round(rig)).toBe("silent");
+    await until(() => rig!.ui.notices.some((n) => n.kind === "warning" && /security check failed/.test(n.text)), 4000, "warning");
+    expect(audit(rig).filter((e) => e.type === "sas_mismatch").length).toBeGreaterThanOrEqual(1);
+    // a further attempt counts again, and a second failure ends a session whose only technician is the owner
+    expect(await round(rig)).toBe("silent");
+    await until(() => audit(rig!).some((e) => e.type === "session_ended"), 6000, "session ended");
+  }, 60_000);
+
+  it("rounds closer together than the minimum gap are refused", async () => {
+    rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 1500, perWindow: 100, perSession: 100 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });
+    expect(await round(rig)).toBe("answered");
+    expect(await round(rig)).toBe("silent");
+    await until(() => audit(rig!).some((e) => e.type === "sas_mismatch"), 4000, "counted");
+  }, 30_000);
+
+  it("the window cap applies on its own", async () => {
+    rig = await startRig({ noPeer: true, waitSas: false, agent: { sasRoundLimits: { minGapMs: 0, perWindow: 2, perSession: 100 } }, answers: { sas: () => new Promise<string | null>(() => undefined) } });
+    expect(await round(rig)).toBe("answered");
+    expect(await round(rig)).toBe("answered");
+    expect(await round(rig)).toBe("silent");
+  }, 30_000);
 });

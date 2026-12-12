@@ -3,7 +3,9 @@ import {
   computeSas,
   computeSasCommitment,
   extractFingerprint,
+  SasRoundLimiter,
   newSasNonce,
+  type SasRoundLimits,
   parseCtlRequest,
   parseJsonText,
   parseServerToClient,
@@ -30,6 +32,8 @@ export interface EndpointDeps {
   signalLossMs?: number;
   /** Creates the certificate committed to before an offer (tests inject a Node implementation). */
   createDtlsIdentity?: () => Promise<DtlsIdentity>;
+  /** Overrides the commit/offer round limits (tests); defaults come from LIMITS. */
+  sasRoundLimits?: Partial<SasRoundLimits>;
 }
 
 export interface ApprovalRequest {
@@ -55,6 +59,8 @@ interface Peer {
   video?: RTCRtpTransceiver;
   /** Digits the employee has to type. */
   sas?: string;
+  /** The employee typed it correctly. */
+  sasOk?: boolean;
 }
 
 function clean(t: VerifiedTechnician): VerifiedTechnician {
@@ -90,10 +96,14 @@ export class WebEndpoint {
   private offerChain: Promise<unknown> = Promise.resolve();
   private readonly commits = new Map<string, { identity: DtlsIdentity; nonce: string }>();
   private readonly sasFailures = new Map<string, number>();
+  private readonly sasRounds: SasRoundLimiter;
+  private readonly heldChat = new Map<string, Array<{ text: string; id: string }>>();
   technician?: VerifiedTechnician;
   requested: Capability[] = [];
 
-  constructor(private readonly d: EndpointDeps) {}
+  constructor(private readonly d: EndpointDeps) {
+    this.sasRounds = new SasRoundLimiter(d.sasRoundLimits);
+  }
 
   on(cb: (e: EndpointEvent) => void): () => void {
     this.handlers.add(cb);
@@ -325,6 +335,14 @@ export class WebEndpoint {
   /** Commit to our certificate fingerprint before the technician creates an offer (see protocol/sas.ts). */
   private async onCommitRequest(pid: string): Promise<void> {
     if (this.model.grantedTo(pid).length === 0) return;
+    // Rounds are rationed: each one is another chance for an interceptor's codes to collide (review N1).
+    const round = this.sasRounds.take(pid);
+    if (round !== "ok") {
+      this.commits.delete(pid);
+      this.send({ type: "sas_result", participantId: pid, matched: false });
+      this.failedSas(pid, `Too many security-check rounds (${round}).`);
+      return;
+    }
     const identity = await (this.d.createDtlsIdentity ?? createBrowserDtlsIdentity)();
     const nonce = newSasNonce();
     const commitment = await computeSasCommitment(identity.fingerprint, nonce);
@@ -385,20 +403,30 @@ export class WebEndpoint {
     const peer = this.peers.get(participantId);
     const matched = !!peer?.sas && typed.replace(/\D/g, "") === peer.sas;
     this.send({ type: "sas_result", participantId, matched });
-    if (!matched) {
-      const n = (this.sasFailures.get(participantId) ?? 0) + 1;
-      this.sasFailures.set(participantId, n);
-      peer?.pc.close();
-      this.peers.delete(participantId);
-      this.emit({
-        type: "notice",
-        level: "warning",
-        text: n >= LIMITS.sasMismatchesBeforeRemoval ? "The security code did not match again. This technician was removed. Tell IT." : "The security code did not match. The connection was closed. Tell IT.",
-      });
-      if (n >= LIMITS.sasMismatchesBeforeRemoval) this.drop(participantId);
+    if (matched) {
+      if (peer) peer.sasOk = true;
+      const held = this.heldChat.get(participantId) ?? [];
+      this.heldChat.delete(participantId);
+      for (const m of held) void this.onCtl(participantId, JSON.stringify({ t: "chat", id: m.id, text: m.text }));
+    } else {
+      this.failedSas(participantId, "The security code did not match.");
     }
     this.emit({ type: "change" });
     return matched;
+  }
+
+  /** A wrong code or a suspected interception: close that peer; the second time removes the technician. */
+  private failedSas(participantId: string, why: string): void {
+    const peer = this.peers.get(participantId);
+    const n = (this.sasFailures.get(participantId) ?? 0) + 1;
+    this.sasFailures.set(participantId, n);
+    peer?.pc.close();
+    this.peers.delete(participantId);
+    this.heldChat.delete(participantId);
+    const remove = n >= LIMITS.sasMismatchesBeforeRemoval;
+    this.emit({ type: "notice", level: "warning", text: `${why} ${remove ? "This technician was removed." : "The connection was closed."} Someone may be intercepting it; tell IT.` });
+    if (remove) this.drop(participantId);
+    this.emit({ type: "change" });
   }
 
   /** A grant changed after the peer exists (extra approval): attach or detach the track and tell the technician. */
@@ -435,6 +463,14 @@ export class WebEndpoint {
     const r = req.value;
     if (r.t !== "chat") return this.ctlSend(pid, { t: "error", ...("id" in r ? { id: r.id } : {}), code: "not_authorized_by_server", message: "The browser does not support this" });
     if (!this.model.mayChat(pid)) return this.ctlSend(pid, { t: "error", id: r.id, code: "not_granted", message: "The employee has not allowed chat" });
+    if (!this.peers.get(pid)?.sasOk) {
+      // Not before the code is confirmed (review N2): whoever is in the middle knows the code and could ask for it.
+      const held = this.heldChat.get(pid) ?? [];
+      if (held.length === 0) this.emit({ type: "notice", level: "info", text: "A chat message is waiting. It stays hidden until you have typed the security code correctly." });
+      if (held.length < 20) held.push({ text: r.text, id: r.id });
+      this.heldChat.set(pid, held);
+      return;
+    }
     const opId = crypto.randomUUID();
     const a = await this.authorize({ opId, participantId: pid, capability: "chat", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: r.text.length } });
     if (!a.ok) return this.ctlSend(pid, { t: "error", id: r.id, code: a.reason ?? "not_authorized_by_server", message: "Not allowed" });

@@ -103,7 +103,7 @@ export async function startRig(o: RigOptions = {}): Promise<Rig> {
   const requested = o.requested ?? ["chat", "sysinfo", "shell", "files_push", "files_pull"];
   const s = await tech.createSession(requested);
   ui.code = s.code;
-  const agent = new AgentSession({ config, ui, home, log: new LocalLog(logDir), rtc, signalLossMs: 1500, reconnectDelayMs: 200, hostname: "e2e-pc", osUser: "e2e", ...o.agent });
+  const agent = new AgentSession({ config, ui, home, log: new LocalLog(logDir), rtc, signalLossMs: 1500, reconnectDelayMs: 200, sasRoundLimits: { minGapMs: 0 }, hostname: "e2e-pc", osUser: "e2e", ...o.agent });
   const done = agent.run(s.code);
   const techWs = await tech.connectOk(s.sessionId);
   await techWs.waitFor((m) => m.session?.status === "connected", 8000);

@@ -4,6 +4,8 @@ import WebSocket from "ws";
 import {
   HELLO_PROOF_DOMAIN,
   LIMITS,
+  SasRoundLimiter,
+  type SasRoundLimits,
   computeSasCommitment,
   newSasNonce,
   parseJsonText,
@@ -58,6 +60,8 @@ export interface AgentSessionOptions {
   osUser?: string;
   shell?: ShellRunner;
   collect?: () => Promise<SystemInfo>;
+  /** Overrides the commit/offer round limits (tests); defaults come from LIMITS. */
+  sasRoundLimits?: Partial<SasRoundLimits>;
   /** Creates the DTLS certificate committed to before an offer. Defaults to a fresh self-signed P-256 certificate. */
   dtlsIdentity?: DtlsIdentityFactory;
   /** Directories whose files are never offered to a pull (config, logs). */
@@ -116,6 +120,7 @@ export class AgentSession {
   /** Per participant: the certificate and nonce behind the commitment we sent; used once, by the next offer. */
   private readonly commits = new Map<string, { identity: DtlsIdentity; nonce: string }>();
   private readonly sasFailures = new Map<string, number>();
+  private readonly sasRounds: SasRoundLimiter;
   private readonly pendingOps = new Map<string, { resolve(r: { ok: true } | { ok: false; code: ErrorCode }): void; timer: NodeJS.Timeout }>();
   private uiQueue: Promise<unknown> = Promise.resolve();
   private offerChain: Promise<unknown> = Promise.resolve();
@@ -126,6 +131,7 @@ export class AgentSession {
   constructor(private readonly o: AgentSessionOptions) {
     this.platform = o.platform ?? process.platform;
     this.policy = new AgentPolicy(o.config.requireSas);
+    this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
     this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform });
     this.signalLossMs = o.signalLossMs ?? LIMITS.agentSignalLossSeconds * 1000;
     this.reconnectDelayMs = o.reconnectDelayMs ?? 1000;
@@ -491,6 +497,13 @@ export class AgentSession {
       this.o.log.append({ type: "commit_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: "no local consent" } });
       return;
     }
+    // Each round is one more chance for an interceptor to hit a matching 6-digit code, so rounds are rationed.
+    const round = this.sasRounds.take(pid);
+    if (round !== "ok") {
+      this.commits.delete(pid);
+      await this.suspectInterception(pid, `too many security-check rounds (${round})`, this.peers.get(pid));
+      return;
+    }
     const identity = await (this.o.dtlsIdentity ?? createDtlsIdentity)();
     const nonce = newSasNonce();
     const commitment = await computeSasCommitment(identity.fingerprint, nonce);
@@ -574,24 +587,39 @@ export class AgentSession {
       this.policy.setSas(pid, ok);
       this.sendSignal({ type: "sas_result", participantId: pid, matched: ok });
       this.o.log.append({ type: ok ? "sas_confirmed" : "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: ok ? "success" : "failure" });
-      if (!ok) {
-        const n = (this.sasFailures.get(pid) ?? 0) + 1;
-        this.sasFailures.set(pid, n);
-        const remove = n >= LIMITS.sasMismatchesBeforeRemoval;
-        this.o.ui.notify({
-          kind: "warning",
-          text: remove
-            ? `The security code did not match for ${name} again. They have been removed from this session. Someone may be intercepting the connection; tell IT.`
-            : `The security code did not match for ${name}. The connection was closed. Someone may be intercepting it; tell IT.`,
-        });
-        this.peers.delete(pid);
-        await this.requests.abortFor(pid);
-        peer.close();
-        if (remove) await this.cleanupParticipant(pid, "sas_mismatch");
-      }
+      if (ok) void this.requests.releaseChat(pid);
+      else await this.afterFailedSas(pid, name, peer);
       this.refreshPeers();
       this.banner();
     });
+  }
+
+  /** A wrong code (or a suspected interception) closes that peer; the second one removes the participant. */
+  private async afterFailedSas(pid: string, name: string, peer?: Peer): Promise<void> {
+    const n = (this.sasFailures.get(pid) ?? 0) + 1;
+    this.sasFailures.set(pid, n);
+    const remove = n >= LIMITS.sasMismatchesBeforeRemoval;
+    this.o.ui.notify({
+      kind: "warning",
+      text: remove
+        ? `The security check failed for ${name} again. They have been removed from this session. Someone may be intercepting the connection; tell IT.`
+        : `The security check failed for ${name}. The connection was closed. Someone may be intercepting it; tell IT.`,
+    });
+    if (peer) this.peers.delete(pid);
+    await this.requests.abortFor(pid);
+    peer?.close();
+    if (remove) await this.cleanupParticipant(pid, "sas_mismatch");
+    this.refreshPeers();
+    this.banner();
+  }
+
+  /** Over the round limit: treated exactly like a mismatch (reported to the server, counted, closes the peer). */
+  private async suspectInterception(pid: string, why: string, peer?: Peer): Promise<void> {
+    const name = this.known.get(pid)?.name ?? "the technician";
+    this.policy.setSas(pid, false);
+    this.sendSignal({ type: "sas_result", participantId: pid, matched: false });
+    this.o.log.append({ type: "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: "failure", detail: { reason: why } });
+    await this.afterFailedSas(pid, name, peer);
   }
 
   private capsEvent(pid: string) {

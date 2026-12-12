@@ -28,6 +28,9 @@ export class AgentPolicy {
   signalingConnected = false;
 
   constructor(private readonly requireSas = true) {}
+  get sasRequired(): boolean {
+    return this.requireSas;
+  }
 
   private get(pid: string): ParticipantPolicyState {
     let s = this.state.get(pid);

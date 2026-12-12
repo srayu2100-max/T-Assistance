@@ -1,5 +1,5 @@
 import { sha256Hex, toHex } from "./hash.js";
-import { SAS_COMMIT_DOMAIN, SAS_DOMAIN } from "./limits.js";
+import { LIMITS, SAS_COMMIT_DOMAIN, SAS_DOMAIN } from "./limits.js";
 
 /**
  * Normalise a DTLS fingerprint to upper-case hex bytes joined by colons.
@@ -75,5 +75,64 @@ export async function verifySasCommitment(commitment: string, fingerprint: strin
     return expected.length === commitment.length && expected === commitment;
   } catch {
     return false;
+  }
+}
+
+export interface SasRoundLimits {
+  minGapMs: number;
+  perWindow: number;
+  windowMs: number;
+  perSession: number;
+}
+
+export const DEFAULT_SAS_ROUND_LIMITS: SasRoundLimits = {
+  minGapMs: LIMITS.sasRoundMinGapMs,
+  perWindow: LIMITS.sasRoundsPerWindow,
+  windowMs: LIMITS.sasRoundWindowSeconds * 1000,
+  perSession: LIMITS.sasRoundsPerSession,
+};
+
+/**
+ * Upper bound on the chance that an interceptor who gets `rounds` commit/offer rounds ends up with matching
+ * 6-digit codes in one of them: 1 - (1 - 1e-6)^rounds, about rounds x 1e-6.
+ */
+export function sasInterceptionBound(rounds: number): number {
+  return 1 - Math.pow(1 - 1e-6, rounds);
+}
+
+/**
+ * Rations commit/offer rounds per participant (review N1). Without a limit a compromised server could run
+ * ~100 rounds a second against the endpoint until two codes collide. Used by the agent and the web endpoint.
+ */
+export class SasRoundLimiter {
+  private readonly rounds = new Map<string, number[]>();
+  private readonly totals = new Map<string, number>();
+  private readonly limits: SasRoundLimits;
+
+  constructor(
+    limits: Partial<SasRoundLimits> = {},
+    private readonly now: () => number = () => Date.now(),
+  ) {
+    this.limits = { ...DEFAULT_SAS_ROUND_LIMITS, ...limits };
+  }
+
+  /** Counts the round when it is allowed; refused rounds are not counted again. */
+  take(participantId: string): "ok" | "too_fast" | "window" | "session" {
+    const t = this.now();
+    const recent = (this.rounds.get(participantId) ?? []).filter((x) => t - x < this.limits.windowMs);
+    const total = this.totals.get(participantId) ?? 0;
+    if (total >= this.limits.perSession) return "session";
+    if (recent.length >= this.limits.perWindow) return "window";
+    const last = recent[recent.length - 1];
+    if (last !== undefined && t - last < this.limits.minGapMs) return "too_fast";
+    recent.push(t);
+    this.rounds.set(participantId, recent);
+    this.totals.set(participantId, total + 1);
+    return "ok";
+  }
+
+  forget(participantId: string): void {
+    this.rounds.delete(participantId);
+    this.totals.delete(participantId);
   }
 }

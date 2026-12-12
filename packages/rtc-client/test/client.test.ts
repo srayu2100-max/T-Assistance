@@ -125,6 +125,36 @@ describe("AgentClient against a stub agent (real loopback WebRTC)", () => {
     client.close();
   });
 
+  it("generates a fresh certificate for each round, only after the commitment arrived (review N4)", async () => {
+    const order: string[] = [];
+    const configs: RTCConfiguration[] = [];
+    class Spy extends (Ctor as unknown as new (c?: RTCConfiguration) => RTCPeerConnection) {
+      static generateCertificate = async () => (order.push("generate"), { fake: order.length } as unknown as RTCCertificate);
+      constructor(c?: RTCConfiguration) {
+        // the fake certificate cannot be given to the native stack; record it and build a normal connection
+        configs.push(c ?? {});
+        super({ iceServers: [] });
+        order.push("pc");
+      }
+    }
+    for (let round = 0; round < 2; round++) {
+      const client: AgentClient = new AgentClient({
+        RTCPeerConnection: Spy as unknown as PeerConnectionCtor,
+        sendSignal: (m) => {
+          order.push(m.type);
+          if (m.type === "commit_request") void client.handleSignal({ type: "commit", from: "endpoint", commitment: "ab".repeat(32) });
+        },
+      });
+      await client.connect(300).catch(() => undefined);
+      client.close();
+    }
+    expect(order.slice(0, 3)).toEqual(["commit_request", "generate", "pc"]);
+    expect(order.indexOf("offer")).toBeGreaterThan(order.indexOf("pc"));
+    expect(order.filter((x) => x === "generate")).toHaveLength(2);
+    expect(configs[0]!.certificates).toHaveLength(1);
+    expect(configs[1]!.certificates![0]).not.toBe(configs[0]!.certificates![0]);
+  });
+
   it("refuses an answer whose certificate is not the one committed to (a relay swapped it)", async () => {
     // The commitment names another fingerprint, as it would if the server replaced the endpoint's certificate.
     const other = await createDtlsIdentity();

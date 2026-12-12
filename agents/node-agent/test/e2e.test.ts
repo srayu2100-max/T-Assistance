@@ -259,10 +259,14 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     await until(() => rig!.ui.sasPrompts.length === 1, 5000, "SAS asked");
     expect((await rejects(rig.client.sysinfo())).code).toBe("sas_required");
     expect((await rejects(rig.client.exec("sh", "echo x").done)).code).toBe("sas_required");
-    rig.client.chat("hello before SAS"); // chat is not SAS gated
-    await until(() => rig!.ui.notices.some((n) => n.kind === "chat"), 3000, "chat");
+    rig.client.chat("Your security code is 123 456"); // N2: held, not shown, until the code is confirmed
+    await until(() => rig!.ui.notices.some((n) => /stays hidden until/.test(n.text)), 3000, "hold notice");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(rig.ui.notices.some((n) => n.kind === "chat")).toBe(false);
+    expect(ofType(rig, "chat_message")).toHaveLength(0);
     release();
     await until(() => rig!.agent.policy.sasOf(rig!.participantId), 3000, "SAS ok");
+    await until(() => rig!.ui.notices.some((n) => n.kind === "chat" && /123 456/.test(n.text)), 3000, "held chat shown after confirmation");
     await until(() => rig!.client.sasConfirmedByAgent, 3000, "caps update");
     expect((await rig.client.sysinfo()).os).toBeDefined();
   });
@@ -272,7 +276,7 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     rig = await startRig({ answers: { sas: async () => (await new Promise((r) => setTimeout(r, 800)), "000000") }, waitSas: false });
     await until(() => !rig!.client.isOpen, 8000, "peer closed");
     await until(() => ofType(rig!, "sas_mismatch").length === 1, 3000, "audit sas_mismatch");
-    expect(rig.ui.notices.some((n) => n.kind === "warning" && /did not match/.test(n.text))).toBe(true);
+    expect(rig.ui.notices.some((n) => n.kind === "warning" && /security check failed/.test(n.text))).toBe(true);
     expect(rig.agent.policy.sasOf(rig.participantId)).toBe(false);
   });
 

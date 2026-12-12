@@ -267,9 +267,28 @@ export class RequestHandler {
   }
 
   // --------------------------------------------------------------------- chat
+  /** Chat that arrived before the security code was typed (review N2): kept out of sight, not shown or audited yet. */
+  private readonly heldChat = new Map<string, Array<{ id: string; text: string }>>();
+
+  /** The code was confirmed: show what was held. */
+  async releaseChat(pid: string): Promise<void> {
+    const held = this.heldChat.get(pid) ?? [];
+    this.heldChat.delete(pid);
+    for (const m of held) await this.chatIn(pid, m.id, m.text);
+  }
+
   private async chatIn(pid: string, id: string, text: string): Promise<void> {
     const g = this.gate(pid, "chat");
     if (!g.ok) return this.denied(pid, "chat", g.code, { id });
+    if (this.h.policy.sasRequired && !this.h.policy.sasOf(pid)) {
+      // Whoever sits in the middle of an unconfirmed connection knows the code the employee is about to type,
+      // and could use chat to ask for it. Hold the text until the code has been confirmed.
+      const held = this.heldChat.get(pid) ?? [];
+      if (held.length === 0) this.note(`${this.h.nameOf(pid)} sent a chat message. It stays hidden until you have typed the security code correctly.`);
+      if (held.length < 20) held.push({ id, text });
+      this.heldChat.set(pid, held);
+      return;
+    }
     const opId = randomUUID();
     const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "chat", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: text.length } });
     if (!auth.ok) return this.denied(pid, "chat", auth.code, { id });
@@ -566,6 +585,7 @@ export class RequestHandler {
    */
   async abortFor(pid: string, caps?: readonly Capability[]): Promise<void> {
     const all = !caps;
+    if (all || caps.includes("chat")) this.heldChat.delete(pid);
     if (all || caps.includes("shell")) this.h.shell.killForParticipant(pid);
     for (const st of [...this.pushes.values()]) {
       if (st.pid === pid && (all || caps.includes("files_push"))) await this.failPush(st, "not_granted");

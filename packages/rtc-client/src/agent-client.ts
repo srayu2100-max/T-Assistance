@@ -187,7 +187,19 @@ export class AgentClient {
     this.opts.sendSignal({ type: "commit_request", to: "endpoint" });
     this.commitment = await committed;
     if (this.closed) throw new AgentError("session_ended", "Closed");
-    const pc = new this.opts.RTCPeerConnection({ iceServers: this.opts.iceServers ?? [] });
+    // A brand-new certificate per round, made only now that the commitment is in: the console's fingerprint must
+    // not exist (or be reusable from an earlier round) before the endpoint has committed (review N4). Browsers
+    // implement generateCertificate; Node's polyfill does not and makes a fresh one per connection itself.
+    const config: RTCConfiguration = { iceServers: this.opts.iceServers ?? [] };
+    const gen = (this.opts.RTCPeerConnection as unknown as { generateCertificate?: (a: object) => Promise<RTCCertificate> }).generateCertificate;
+    if (typeof gen === "function") {
+      try {
+        config.certificates = [await gen.call(this.opts.RTCPeerConnection, { name: "ECDSA", namedCurve: "P-256" })];
+      } catch {
+        /* not supported here: the new connection creates its own certificate */
+      }
+    }
+    const pc = new this.opts.RTCPeerConnection(config);
     this.pc = pc;
     pc.onicecandidate = (e) => {
       if (e.candidate && !this.closed) {
