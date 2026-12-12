@@ -85,7 +85,8 @@ export interface RigOptions {
 
 /** Service + agent + technician-side AgentClient, all in this process, real loopback WebRTC. */
 export async function startRig(o: RigOptions = {}): Promise<Rig> {
-  const w = o.world ?? (await startWorld());
+  // The hub's own per-participant round limit has its own test; these tests exercise the agent's limits.
+  const w = o.world ?? (await startWorld({ deps: { hub: { roundBurst: 1000, roundIntervalMs: 1 } } }));
   const root = mkdtempSync(join(tmpdir(), "ta-e2e-"));
   const home = join(root, "home");
   const logDir = join(root, "logs");

@@ -37,8 +37,12 @@ export class ScriptedUi implements EmployeeUi {
     this.started = true;
   }
   code = "000000000";
+  /** What the employee types, one entry per prompt; once used up, `code` is typed. */
+  codes: string[] = [];
+  codePrompts = 0;
   async askCode(): Promise<string> {
-    return this.code;
+    this.codePrompts++;
+    return this.codes.shift() ?? this.code;
   }
   async askParticipant(p: ParticipantPrompt): Promise<ParticipantDecision> {
     this.prompts.push(p);

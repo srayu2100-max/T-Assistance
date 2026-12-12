@@ -36,9 +36,12 @@ test("invite a colleague, transfer ownership, remove", async ({ watched }) => {
     await bob.getByText("Invite a colleague").click();
     await bob.getByLabel("Search colleagues").fill("car");
     await bob.getByRole("button", { name: /Carol/ }).click();
-    for (const box of await bob.locator("details[open] label input[type=checkbox]").all()) if (!(await box.isChecked())) await box.check();
+    // L6: the boxes start as what Bob was allowed, so nothing needs ticking for Carol to be able to use the shell.
+    await expect(bob.locator("details[open] label", { hasText: "Command shell" }).locator("input")).toBeChecked();
     await bob.getByRole("button", { name: "Send invitation" }).click();
     await expect(bob.getByText(/pending/)).toBeVisible();
+    await expect(bob.locator("details li", { hasText: "pending" })).toContainText("Carol");
+    await expect(bob.locator("details li", { hasText: "pending" })).not.toContainText("dev:carol");
 
     await carol.getByRole("button", { name: "Invitations" }).click();
     await carol.getByRole("button", { name: "Accept" }).click();

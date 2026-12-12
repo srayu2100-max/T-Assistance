@@ -21,7 +21,7 @@ async function until(fn: () => boolean, ms = 8000) {
 }
 
 async function setup(limits: Record<string, number> = {}) {
-  w = await startWorld();
+  w = await startWorld({ deps: { hub: { roundBurst: 1000, roundIntervalMs: 1 } } });
   const bob = await TestTech.login(w, "bob");
   const s = await bob.createSession(["chat"]);
   const ep = new WebEndpoint({
@@ -51,7 +51,7 @@ async function setup(limits: Record<string, number> = {}) {
     if (m.type === "commit" || m.type === "answer" || (m.type === "ice" && m.from === "endpoint")) void client.handleSignal(m).catch(() => undefined);
   });
   await client.connect(15_000);
-  await until(() => events.includes("sas"));
+  await until(() => events.includes("sas") && client.sas !== null);
   return { ep, pid, client, seen, techWs, events };
 }
 

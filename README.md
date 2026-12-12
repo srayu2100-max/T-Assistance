@@ -33,12 +33,18 @@ npm run dev:service      # http://localhost:8080/health
 npm run dev:console      # http://localhost:5173
 ```
 
+The console dev server proxies the API to `http://127.0.0.1:8080`; to use another service address set
+`TASSIST_DEV_SERVER` (for example `TASSIST_DEV_SERVER=http://127.0.0.1:18080 npm run dev:console`), and
+`TASSIST_DEV_PORT` to change the port of a dev server. Vite 8 allows one dev server per app at a time
+(`-- --bypass-lock` overrides that).
+
 1. Open <http://localhost:5173>. A red banner says development mode is on. Pick **Bob (senior
    technician)** and sign in. (`alice` and `erin` are plain technicians, `carol` is a second senior
    technician, `dave` is an auditor.)
 2. **New session**, tick the capabilities, **Create session and code**. You get a 9-digit code.
 3. In another terminal, start the agent as your normal user (never as root or administrator, it
-   refuses):
+   refuses; in a container or CI, which usually run as root, create a normal user first, for example
+   `useradd -m emp` and `runuser -u emp -- env TASSIST_DEV=1 ... npm run dev:agent`):
 
    ```sh
    TASSIST_DEV=1 TASSIST_SERVER_URL=http://localhost:8080 npm run dev:agent
@@ -170,11 +176,17 @@ the same shared secret in `TURN_SHARED_SECRET`. See `infra/coturn/turnserver.con
 ## Audit log
 
 Every event in section 7 of the design is appended to `AUDIT_LOG_PATH`, each line chained to the
-previous one by a SHA-256 hash. Verify the file at any time:
+previous one by a SHA-256 hash. The default, `./data/audit.jsonl`, is relative to the folder the service
+starts in, so with `npm run dev:service` the file is `services/session-service/data/audit.jsonl`
+(`data/` is git-ignored; it contains names and command text, so never commit it). Verify the file at any time:
 
 ```sh
 npm run audit:verify -- ./data/audit.jsonl     # prints OK, or the first record that was changed
 ```
+
+A relative path is resolved against the folder `npm` was started in (the repository root, when you run it
+there), so from the repository root use `npm run audit:verify -- services/session-service/data/audit.jsonl`.
+The log is read and verified as a stream with a seq index, so a very large file does not slow the service down.
 
 Auditors can also search and verify from the console (reading is itself audited).
 

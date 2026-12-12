@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { AuditRecord } from "@t-assistance/protocol";
+import { useEffect, useState } from "react";
+import { AUDIT_EVENT_TYPES, type AuditRecord } from "@t-assistance/protocol";
 import { api, type VerifyResult } from "../api";
 import { formatTime } from "../lib/format";
 
@@ -25,20 +25,36 @@ export function Audit() {
   const [next, setNext] = useState<number | undefined>();
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
 
   const load = async (more: boolean) => {
     setError("");
     const params: Record<string, string> = { limit: "100" };
-    for (const [k, v] of Object.entries(filters)) if (v.trim()) params[k] = v.trim();
+    for (const [k, v] of Object.entries(filters)) {
+      const value = v.trim();
+      if (!value) continue;
+      if (k === "from" || k === "to") {
+        // The date pickers give local time without a zone; the service compares ISO timestamps.
+        const t = new Date(value);
+        if (!Number.isNaN(t.getTime())) params[k] = t.toISOString();
+      } else params[k] = value;
+    }
     if (more && next !== undefined) params.afterSeq = String(next);
     try {
       const page = await api.audit(params);
       setRows((r) => (more ? [...r, ...page.records] : page.records));
       setNext(page.nextAfterSeq);
+      setLoaded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not read the audit log");
     }
   };
+
+  // The newest page is shown at once; the filters narrow it down.
+  useEffect(() => {
+    void load(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div>
@@ -46,9 +62,16 @@ export function Audit() {
       {error && <div className="banner err">{error}</div>}
       <div className="card">
         <div className="row">
-          {(["sessionId", "userId", "type", "from", "to"] as const).map((k) => (
-            <input key={k} placeholder={k} aria-label={k} value={filters[k]} onChange={(e) => setFilters((f) => ({ ...f, [k]: e.target.value }))} />
-          ))}
+          <input placeholder="Session ID" aria-label="Session ID" value={filters.sessionId} onChange={(e) => setFilters((f) => ({ ...f, sessionId: e.target.value }))} />
+          <input placeholder="User ID, for example dev:bob" aria-label="User ID" value={filters.userId} onChange={(e) => setFilters((f) => ({ ...f, userId: e.target.value }))} />
+          <select aria-label="Event type" value={filters.type} onChange={(e) => setFilters((f) => ({ ...f, type: e.target.value }))}>
+            <option value="">All event types</option>
+            {AUDIT_EVENT_TYPES.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+          <label>From <input type="datetime-local" aria-label="From" value={filters.from} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} /></label>
+          <label>To <input type="datetime-local" aria-label="To" value={filters.to} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} /></label>
           <button type="button" className="primary" onClick={() => void load(false)}>Search</button>
           <button type="button" onClick={() => api.verifyAudit().then(setVerify, (e: Error) => setError(e.message))}>Verify chain</button>
         </div>
@@ -86,6 +109,8 @@ export function Audit() {
             ))}
           </tbody>
         </table>
+        {loaded && rows.length === 0 && <p className="muted">0 records match.</p>}
+        {loaded && rows.length > 0 && <p className="muted">{rows.length} records shown{next !== undefined ? ", more available" : ""}.</p>}
         {next !== undefined && (
           <button type="button" onClick={() => void load(true)}>Load more</button>
         )}

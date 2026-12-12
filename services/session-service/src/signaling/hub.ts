@@ -31,6 +31,9 @@ export const CLOSE = {
 export interface HubOptions {
   heartbeatMs?: number;
   helloTimeoutMs?: number;
+  /** Tests only: loosen the per-participant limit on commit_request and offer (default: LIMITS.signalRound*). */
+  roundIntervalMs?: number;
+  roundBurst?: number;
 }
 
 interface Conn {
@@ -73,7 +76,7 @@ export class SignalingHub {
   private readonly graceTimers = new Map<string, NodeJS.Timeout>();
   private readonly bucket = new TokenBucketLimiter(LIMITS.wsMessagesPerSecond, LIMITS.wsBurst);
   /** commit_request and offer start a security-check round at the employee's side; they are rationed per participant. */
-  private readonly roundBucket = new TokenBucketLimiter(1000 / LIMITS.signalRoundIntervalMs, LIMITS.signalRoundBurst);
+  private readonly roundBucket: TokenBucketLimiter;
   private heartbeat: NodeJS.Timeout | undefined;
   private unsubscribe: (() => void) | undefined;
   private readonly onUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
@@ -85,6 +88,7 @@ export class SignalingHub {
     private readonly manager: SessionManager,
     private readonly opts: HubOptions = {},
   ) {
+    this.roundBucket = new TokenBucketLimiter(1000 / (opts.roundIntervalMs ?? LIMITS.signalRoundIntervalMs), opts.roundBurst ?? LIMITS.signalRoundBurst);
     this.onUpgrade = (req, socket, head) => this.handleUpgrade(req, socket, head);
     server.on("upgrade", this.onUpgrade);
     this.unsubscribe = manager.subscribe((e) => this.onManagerEvent(e));

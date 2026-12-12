@@ -381,6 +381,54 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
 });
 
 describe("agent end to end: declined and bad codes", () => {
+  async function bareSession(prefix: string, ui: InstanceType<typeof import("../src/ui/scripted.js").ScriptedUi>) {
+    const w = await startWorld();
+    const { AgentSession } = await import("../src/session.js");
+    const { LocalLog } = await import("../src/locallog.js");
+    const { loadAgentConfig } = await import("../src/config.js");
+    const { rtc } = await import("./helpers/e2e.js");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    const s = new AgentSession({ config: loadAgentConfig({ fileContents: { serverUrl: w.base }, env: { TASSIST_DEV: "1" }, home: dir }), ui, home: dir, log: new LocalLog(join(dir, "l")), rtc });
+    return { w, s };
+  }
+
+  it("asks for the join code again after an empty or mistyped one, up to three times (audit L4)", async () => {
+    const { ScriptedUi } = await import("../src/ui/scripted.js");
+    const ui = new ScriptedUi({ participant: () => ({ granted: null, askEachCommand: false }) });
+    const { w, s } = await bareSession("ta-code-", ui);
+    const tech = await TestTech.login(w, "bob");
+    const sess = await tech.createSession(["chat"]);
+    ui.codes = ["", "12", sess.code];
+    const r = await s.run();
+    expect(ui.codePrompts).toBe(3);
+    expect(ui.noticeText()).toMatch(/does not look like a join code/);
+    expect(r.reason).toBe("server"); // joined; the scripted employee then declined
+    await w.close();
+  });
+
+  it("gives up after three wrong codes, and also re-asks after a code the server does not know", async () => {
+    const { ScriptedUi } = await import("../src/ui/scripted.js");
+    const ui = new ScriptedUi();
+    const { w, s } = await bareSession("ta-code3-", ui);
+    ui.codes = ["", "12", "123456789", "999999999"];
+    const r = await s.run();
+    expect(ui.codePrompts).toBe(3);
+    expect(r.reason).toBe("error");
+    expect(ui.noticeText()).toMatch(/attempt 2 of 3/);
+    await w.close();
+  });
+
+  it("prints a banner once per change, not twice in a row (audit L5)", async () => {
+    rig = await startRig();
+    await rig.client.sysinfo();
+    expect(rig.ui.banners.length).toBeGreaterThan(1);
+    for (let i = 1; i < rig.ui.banners.length; i++) {
+      expect(JSON.stringify(rig.ui.banners[i]), `banner ${i} repeats the one before`).not.toBe(JSON.stringify(rig.ui.banners[i - 1]));
+    }
+  });
+
   it("the employee declining the technician ends the session as declined; nothing is granted", async () => {
     const w = await startWorld();
     const { AgentSession } = await import("../src/session.js");

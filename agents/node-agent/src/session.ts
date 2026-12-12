@@ -68,7 +68,17 @@ export interface AgentSessionOptions {
   extraForbiddenDirs?: string[];
 }
 
-class StartError extends Error {}
+class StartError extends Error {
+  /** The employee may simply type another code (a typo or a wrong code), unlike a network or rate-limit failure. */
+  constructor(
+    message: string,
+    readonly retryable = false,
+  ) {
+    super(message);
+  }
+}
+/** How many times the employee may type the join code before the agent gives up. */
+const CODE_ATTEMPTS = 3;
 class SignalClosed extends Error {
   constructor(readonly code: number) {
     super(`signaling closed (${code})`);
@@ -167,8 +177,16 @@ export class AgentSession {
     ui.onCommand((c) => this.onUserCommand(c));
     ui.showStart();
     try {
-      const entered = code ?? (await ui.askCode());
-      await this.join(entered);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await this.join(code ?? (await ui.askCode()));
+          break;
+        } catch (err) {
+          // A mistyped or wrong code is asked again (a code passed in by the caller is not).
+          if (!(err instanceof StartError && err.retryable) || code !== undefined || attempt >= CODE_ATTEMPTS) throw err;
+          ui.notify({ kind: "warning", text: `${err.message} (attempt ${attempt} of ${CODE_ATTEMPTS})` });
+        }
+      }
       await this.refreshIce(true);
       await this.connectOnce();
     } catch (err) {
@@ -182,7 +200,7 @@ export class AgentSession {
   // ==================================================================== join
   private async join(rawCode: string): Promise<void> {
     const code = rawCode.replace(/[\s-]/g, "");
-    if (!/^\d{9}$/.test(code)) throw new StartError("That does not look like a join code: it has 9 digits.");
+    if (!/^\d{9}$/.test(code)) throw new StartError("That does not look like a join code: it has 9 digits.", true);
     const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
     this.privateKey = pair.privateKey;
     const j = (await webcrypto.subtle.exportKey("jwk", pair.publicKey)) as { kty: string; crv: string; x: string; y: string };
@@ -205,7 +223,7 @@ export class AgentSession {
     } catch {
       throw new StartError("Could not reach the support server.");
     }
-    if (res.status === 404) throw new StartError("That code is not valid, has expired, or was already used. Ask IT for a new one.");
+    if (res.status === 404) throw new StartError("That code is not valid, has expired, or was already used. Ask IT for a new one.", true);
     if (res.status === 429) throw new StartError("Too many attempts. Wait a few minutes and try again.");
     if (!res.ok) throw new StartError(`The support server refused the request (${res.status}).`);
     const body = (await res.json().catch(() => null)) as { sessionId?: unknown; endpointToken?: unknown } | null;
@@ -669,8 +687,13 @@ export class AgentSession {
         .filter((pid) => this.policy.consentOf(pid).length > 0)
         .map((pid) => ({ participantId: pid, name: this.known.get(pid)?.name ?? "technician", effective: this.policy.effective(pid), sasConfirmed: this.policy.sasOf(pid) })),
     };
+    // The same state is not printed twice in a row (several events can lead to the same banner).
+    const key = JSON.stringify(state);
+    if (key === this.lastBannerKey) return;
+    this.lastBannerKey = key;
     this.o.ui.showBanner(state);
   }
+  private lastBannerKey = "";
 
   // ========================================================== employee input
   private onUserCommand(cmd: UserCommand): void {

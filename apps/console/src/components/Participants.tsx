@@ -18,7 +18,13 @@ export function Participants({ session, me, mine, onError }: { session: Session;
   const [query, setQuery] = useState("");
   const [dir, setDir] = useState<DirectoryResponse>({ users: [], teams: [] });
   const [target, setTarget] = useState<{ kind: "user"; userId: string; label: string } | { kind: "team"; team: string } | null>(null);
-  const [caps, setCaps] = useState<Capability[]>(["chat"]);
+  // What the invitee is asked for starts as what the employee allowed me (within my ceiling), so a colleague
+  // can work alongside me without remembering to tick boxes; every box stays visible and can be changed.
+  const defaultCaps = myCeiling.filter((c) => mine.consent.includes(c));
+  const [picked, setPicked] = useState<Capability[] | null>(null);
+  const caps: Capability[] = picked ?? (defaultCaps.length > 0 ? defaultCaps : ["chat"]);
+  const setCaps = (f: (c: Capability[]) => Capability[]) => setPicked(f(caps));
+  const [names, setNames] = useState<Record<string, string>>({});
   const [sent, setSent] = useState<Invitation[]>([]);
   const [more, setMore] = useState<Capability[]>([]);
   void me;
@@ -116,7 +122,7 @@ export function Participants({ session, me, mine, onError }: { session: Session;
               </label>
             ))}
           </div>
-          <p className="muted">The invitee's own role limits what they get. The employee must approve them.</p>
+          <p className="muted">Starts with what you were allowed. The invitee's own role limits what they get. The employee must approve them.</p>
           <button
             type="button"
             className="primary"
@@ -124,7 +130,12 @@ export function Participants({ session, me, mine, onError }: { session: Session;
             onClick={() => {
               if (!target) return;
               const t = target.kind === "user" ? { kind: "user" as const, userId: target.userId } : { kind: "team" as const, team: target.team };
-              void run(api.invite(session.id, t, caps).then((r) => setSent((s) => [...s, r.invitation])));
+              void run(
+                api.invite(session.id, t, caps).then((r) => {
+                  setNames((n) => ({ ...n, [r.invitation.id]: target.kind === "user" ? target.label : `Team ${target.team}` }));
+                  setSent((s) => [...s, r.invitation]);
+                }),
+              );
             }}
           >
             Send invitation
@@ -133,7 +144,7 @@ export function Participants({ session, me, mine, onError }: { session: Session;
             <ul>
               {sent.map((i) => (
                 <li key={i.id}>
-                  {i.target.kind === "team" ? `Team ${i.target.team}` : i.target.userId} - {i.status}{" "}
+                  {names[i.id] ?? (i.target.kind === "team" ? `Team ${i.target.team}` : i.target.userId)} - {i.status}{" "}
                   <button type="button" onClick={() => run(api.revokeInvitation(session.id, i.id).then(() => setSent((s) => s.filter((x) => x.id !== i.id))))}>Revoke</button>
                 </li>
               ))}
