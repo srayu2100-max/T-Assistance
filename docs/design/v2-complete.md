@@ -37,6 +37,10 @@ New in v2:
 - **E-mail invitations** (owner addition, ME). When a technician starts an attended session, they can e-mail the employee
   the code, the join link, the download links, the expiry time and their verified name, or copy the same text.
 
+**Reference-console parity (owner decision):** section 14 adds M11–M17 after the web checkpoint: process and service
+actions, auto-start connections, the session-end lock or sign-out, clipboard, annotations, reboot, PTY tabs, saved
+scripts, encrypted recording, team chat, notes, canned messages, the satisfaction survey, and, last, a credential vault.
+
 **Order (owner priority, binding):** the Talio **web module** first, end to end, up to the **"Web module complete"
 checkpoint** (section 10.1). Then the technician app (M10). Then the native agent work, installers and the unattended
 service.
@@ -1233,6 +1237,16 @@ The A parts later make the same flows work with a real agent, with no change to 
 | 12 | **M5-A, M6-A, M7-A** Agent file manager, collectors, registry | M2-A (M7 needs the helper) |
 | 13 | **M8a-A** Packages: MSI and pkg for the attended agent, release script | M2-A |
 | 14 | **M4-A + M8b** Unattended service, LaunchDaemon, enrolment on the device, GPO/MDM guides | M1-A, M8a-A |
+| 15 | **M17** Team chat in sessions, technician notes, canned messages, satisfaction survey (mostly web; the survey needs a small agent/web-endpoint part) | checkpoint |
+| 16 | **M12** Auto-start connections (web) | M4-A |
+| 17 | **M13** Session-end action: lock or sign out | M4-A |
+| 18 | **M11** Process and service actions | M6-A, M4-A |
+| 19 | **M14** Session extras: clipboard, annotations, reboot and reconnect, PTY shell tabs, saved scripts | M1-A, M2-A, M4-A |
+| 20 | **M15** Session recording, encrypted in the technician's console to the auditors' keys | M1-A |
+| 21 | **M16** Credential vault (last; high risk; see section 14.8) | M4-A, M14 |
+
+Steps 15–21 follow the owner's decision to match the reference console fully (section 14). M17 and M12 have the
+largest web share, so they come first; M16 comes last by design.
 
 Within each milestone section below, acceptance items in **Talio** (`tests/tassist-*.mjs`) belong to the W part. Items in
 **T-Assistance** (vitest, `cargo test`, `e2e/`) belong to the A part.
@@ -1662,19 +1676,19 @@ when it is missing).
 
 ## 12. Out of scope for v2 (listed so nobody builds them by accident)
 
-- Credential vault (high risk, v1-fixes §8.3); the "Initiating credentials" column shows "—".
-- Session recording, drawing on the screen, remote restart, clipboard sync, file drag and drop into the remote screen, audio.
-- Interactive PTY shells and multiple shell tabs (the TASession board shows them; they stay a later milestone), and saved
-  scripts.
-- Killing processes, stopping or starting services (write actions with their own capability later).
-- "When the session ends: lock / sign out" (later; needs its own capability and audit).
-- Technician-only chat, notes, push URL, nudge.
+These items moved **into scope** in section 14 (M11–M17): the credential vault, session recording, drawing on the screen,
+remote restart (unattended), clipboard sync (text), PTY shells and tabs, saved scripts, killing processes and controlling
+services, the session-end lock or sign-out, team chat, notes, canned messages, and the satisfaction survey.
+
+Still out of scope:
+- File drag and drop into the remote screen, audio, and clipboard formats other than plain text.
+- Push URL and nudge.
 - Second-person approval for sensitive groups; maintenance windows beyond the weekly hours.
 - RDP or terminal-server sessions (console session only); the macOS login window screen.
 - Linux agents for unattended mode; mobile agents.
-- Apple Developer ID notarisation, EV or OV Windows certificates, and managed TURN (all paid; the design works without them).
-
----
+- A desktop technician console other than the M10 shell; a global team chat outside sessions.
+- Apple Developer ID notarisation, EV or OV Windows certificates, managed TURN, and paid storage (all paid; the design
+  works without them).
 
 ## 13. Owner decisions needed (each with a proposed default)
 
@@ -1685,4 +1699,393 @@ when it is missing).
 | Q3 | Offer "Run as administrator" (SYSTEM or root) in unattended sessions? It is needed for HKLM registry changes, installing drivers and fixing services. | **Build it behind a new right that is off for everyone** (like O1), plus the group policy and two-step. Never in attended sessions. |
 | Q4 | The Supabase Free plan caps live Realtime connections at 200 and function calls at 500 k a month. Accept that about 150 "always ready" company computers is the limit before an upgrade (more can run as "standby", which connects within 30 minutes)? | **Accept**; the Settings page shows the monthly estimate. |
 | Q5 | On macOS 15, Apple asks the signed-in person to re-confirm screen recording periodically for remote-support tools without a paid Apple entitlement. Accept this for unattended Macs? | **Accept**, and document it; everything else (shell, files, system info) works without it. |
-| Q6 | The invitation e-mail links to `github.com/srayu2100-max/T-Assistance/releases`. If that repository is private, employees get a 404 there. | **Keep the link as a setting** (`agent_download_url`, default that address) **and always add Talio's own Downloads link**. Make the GitHub releases public, or change the setting, before the first e-mail goes out. |
+| Q6 | (Moot: the owner decided the invitation uses Talio download URLs only; see D16 update.) | — |
+| Q7 | Recordings (M15): how long to keep them, and how much space? The Free plan has 1 GB of storage in all, and the downloads use about 300 MB. | **30 days, and 600 MB for the whole project, shared between companies** (about 4 hours of recording at 1280 px and 5 frames a second; a company quota can be set lower), with the oldest deleted first. Recordings are **not** kept for the audit's 3 years; the audit log keeps the facts. |
+| Q8 | A recording made in the technician's console (owner's choice) cannot be enforced against a technician who modifies their own console. Accept, with the server flagging sessions where a required recording never started? | **Accept** and flag (`recording_missing`). Under "required", the session stops authorising operations after 60 s without a recording. Recording in the agent is the stronger option for later. |
+| Q9 | If every auditor loses the recording private key file, the recordings can never be played. Accept? | **Accept.** At least two auditors register keys, and the page warns while only one exists. |
+| Q10 | Where may the credential vault type a password (M16)? | **Only into the Windows sign-in and UAC credential prompts on the secure desktop** (and the macOS login window when it is supported), where the technician's tools cannot run. Never into ordinary windows, where a technician with shell or control could read it. |
+| Q11 | Interactive shells (M14) are audited line by line from the typed keys (redacted). A password typed at a prompt is hidden on Mac when the terminal turns echo off, but Windows cannot tell, so it may reach the audit as typed. Accept? | **Accept** with a warning in the shell tab ("Do not type passwords here; use the vault or the employee"), and `redactCommand` on every line. The one-command shell stays the default tab. |
+| Q12 | Saved scripts (M14) are stored on the server in full text. This is an exception to "the server never sees command text": the script library is company material, not session content. Accept? | **Accept.** Editing needs the new right `right/scripts`; each run is audited with the script id, version and SHA-256. |
+| Q13 | Satisfaction survey comments (M17) are the employee's own words, stored on the server. How long? | **1 year**, then deleted; the star ratings are kept for reports. |
+
+---
+
+## 14. Reference-console parity (owner decision: follow the reference console fully): M11–M17
+
+All of this comes **after** the "Web module complete" checkpoint (order: section 10.0, steps 15–21). Nothing is paid. The
+invariants stand:
+- the server never sees screen pixels, keystrokes, command text typed in a session, command output, or file bytes (the
+  only exception is the saved-script library, Q12);
+- every action is authorised before it runs and audited;
+- the employee's consent or the device's local cap is the last word;
+- the banner is never hidden.
+
+### 14.1 New capabilities and rights
+
+| Capability (protocol 3.1) | What | Talio right (default **none** for every account type, O1 rule) | Attended consent | Unattended |
+| --- | --- | --- | --- | --- |
+| `system_manage` | Kill a process; start, stop or restart a service | `right/system_manage` (needs `right/commands`) | consent box + **employee confirms each action** | policy caps; services need `elevated` |
+| `clipboard_in` | Technician's clipboard text to the PC | `right/commands` (typing text is already in `control`) | separate box | policy caps |
+| `clipboard_out` | The PC's clipboard text to the technician | `right/commands` (data off the PC, like `files_pull`) | separate box | policy caps |
+| `power` | Reboot and reconnect | `right/elevate` + group policy `allowReboot` | never (unattended only) | policy, and nobody present or `notify` |
+| — (annotations) | Draw on an overlay on the employee's screen | none: part of `view` | text added to the `view` box: "…and draw on your screen to point at things" | with `view` |
+| — (PTY tabs) | Interactive shells | `right/commands` (it is `shell`) | the `shell` box, plus the line audit warning | with `shell` |
+| — (end action) | Lock or sign out at the end | none: the group policy + the owner's per-session choice | sign-out asks the employee at the end (30 s, default **Cancel**) | policy |
+| — (scripts) | Saved scripts library | `right/scripts` to edit; running one is `shell` | — | — |
+| — (recording) | Encrypted recording | group policy `recording`: `off` / `optional` / `required`; auditors play | the consent prompt says "This session will be recorded"; declining refuses `view` | banner "Recorded" |
+| — (vault) | Credential vault | `right/vault_manage` (edit), `right/vault_use` (inject), both + two-step | never in attended sessions | secure desktop only (Q10) |
+
+`MFA_GATED` gains `system_manage`, `clipboard_out`, `power`. `SAS_GATED` gains all four new capabilities, and
+`V2_CAPABILITIES` is unchanged, so `capsForProtocol` clips them for old endpoints. `CapabilityListSchema` goes to
+`.max(14)`. `OP_CAPABILITY` gains the rows:
+
+| op | capability | extra |
+| --- | --- | --- |
+| `proc.kill` | `system_manage` | |
+| `svc.control` | `system_manage` | `elevated` for services outside the user's own (all of them on Windows; system ones on macOS) |
+| `clipboard.in` | `clipboard_in` | |
+| `clipboard.out` | `clipboard_out` | |
+| `power.reboot` | `power` | requires `elevated` |
+| `pty.open` | `shell` | one authorisation per tab |
+| `pty.line` | `shell` | one authorisation per entered line (14.5) |
+| `script.run` | `shell` | summary carries `scriptId`, `version`, `sha256` |
+| `annotate.start` | `view` | |
+| `session.end_action` | `view` (any live grant) | detail `lock` / `signout` |
+| `vault.inject` | `elevated` | 14.8 |
+
+### 14.2 M11: process and service actions
+
+- **Requests:**
+  - `proc.kill {id, pid, name, startTime}`: the agent re-reads the process and refuses with `conflict` if the name or
+    start time changed (PID reuse);
+  - `svc.control {id, name, action: "start" | "stop" | "restart"}`.
+
+  The results are `proc.done` and `svc.done`.
+- **Refused in every case**, matched on the resolved image path, not the name only:
+  - the agent's own processes and service (`TAssistAgent`, `ta-helper`, `node` under the install folder);
+  - on Windows: `System`, `smss`, `csrss`, `wininit`, `winlogon`, `services`, `lsass`, `svchost` hosting `RpcSs` or
+    `DcomLaunch`, and `MsMpEng`;
+  - on macOS: `launchd`, `kernel_task`, `WindowServer`, `loginwindow`, and services under `com.apple.` (read-only);
+  - services `EventLog`, `RpcSs`, `Winmgmt`, and the Windows Defender and firewall services.
+- **As user**, only the user's own processes can be killed. Services need `elevated`. On Windows they are controlled
+  through `ta-helper svc-control` (the SCM API, no `sc.exe` string building); on macOS through
+  `launchctl kickstart -k system/<label>` or `launchctl bootout` (root), with the label checked against `launchctl list`.
+- **Audit:** `process_kill_*` (pid, name, image path, user) and `service_control_*` (name, action, previous state,
+  new state).
+- **Accept (offline):**
+  - vitest with a fake process table: PID reuse → `conflict`; a deny-listed image under a different name → refused;
+    attended without employee confirmation → `declined_by_employee`; as user, another user's process → `forbidden`;
+    a service without `elevated` → `not_authorized_by_server`; the audit order is authorised before the action.
+  - Talio: buttons in the Processes and Services tabs (TASysinfo) are hidden without the right, confirm dialogs name the
+    target, and `right/system_manage` defaults to "No access".
+- **[HW]** Kill notepad as user; restart the spooler elevated; deny-list checks on Windows 11 and macOS 15.
+
+### 14.3 M12: auto-start connections
+
+- `ta.user_pref.autostart` holds up to **10** `{assetId, requested caps}` per technician and company. It is managed from
+  the computer tree's "Auto-start connections (n/10)" node (reference layout).
+- When the console (web or app) starts, for each entry it calls `assets.jump` with reason `"auto-start"`, two seconds
+  apart. Each is a normal Jump: grant, right, two-step, hours and policy, each audited (`asset_jump_requested` with
+  `autostart: true`).
+- An entry is **skipped**, with a note in the tree, when:
+  - the group requires a reason;
+  - the computer is offline or on standby;
+  - the technician lacks the rights.
+- **Defaults:** `view` + `chat` only; more capabilities must be chosen per entry. Auto-start sessions use the idle
+  timeout (60 min) like any other, so a forgotten console does not hold sessions open.
+- **Budget:** each live session costs about 1 000 calls an hour (section 9). The Settings page shows the effect, and
+  the per-company cap is 10 auto-started sessions live at once.
+- **Accept (offline):** `tests/tassist-core.mjs`: an 11th entry → 409; a skipped entry for `requireReason`; Jumps are
+  spaced and audited with `autostart`. `tests/tassist-pages.mjs`: the tree node shows "(3/10)", and starting the page
+  with the fake backend opens three session windows (`window.open` spy).
+
+### 14.4 M13: session-end action (lock or sign out)
+
+- **Setting:** group policy `endAction: "none" | "lock" | "signout"` (default `none`) and `ownerMayChange: boolean`.
+  The session owner may pick a stricter or equal action in the session menu ("When the session ends"): none, then lock,
+  then sign out.
+- **The agent stores the action when it is set** (ctl `session.end_action {action}`, authorised op
+  `session.end_action`). It performs it locally when the session ends **for any reason**: owner, employee, timeout, or
+  signaling loss. The server cannot cancel it by going silent.
+- **Sign-out with a person present** (attended, or unattended `ask` / `notify`): a dialog "IT will sign you out to finish.
+  Save your work." with OK and Cancel. After 30 s the default is **Cancel**, so unsaved work is never lost without
+  consent. Lock needs no prompt.
+- **How:**
+  - Windows: lock through `LockWorkStation` (helper in the user session); sign-out through `WTSLogoffSession` (SYSTEM)
+    or `ExitWindowsEx(EWX_LOGOFF)` as the user.
+  - macOS: sign-out through `launchctl bootout gui/<uid>` (root). Lock **only where supported without private APIs**
+    (start the screen saver with "require password immediately" when that is configured). Otherwise lock is shown as
+    "not available on this Mac" (**[HW]**).
+- **Audit:** `session_end_action_set`, `session_end_action_done` (action, outcome: `done` / `cancelled_by_person` /
+  `failed`).
+- **Accept (offline):** vitest: the stored action runs on signaling loss (fake timers), and Cancel / timeout under
+  sign-out → `cancelled_by_person`. Talio: the menu offers only actions allowed by the policy.
+
+### 14.5 M14: session extras
+
+**Clipboard (text only).**
+- ctl `clipboard.in {id, text}` (≤ 32 768 characters after NFC; the agent sets the clipboard through the helper) and
+  `clipboard.out.request {id}` → `clipboard.out {id, text}`.
+- Optional auto-sync per direction: the console watches `navigator.clipboard` only while the session window has focus;
+  the agent polls the PC clipboard sequence number every second and sends only changes.
+- Each transfer is authorised (`clipboard.in` / `clipboard.out`), rate-limited to 30 a minute, and audited with
+  **length and SHA-256 only**.
+- The employee's banner shows "Clipboard shared". Revoking either direction stops auto-sync at once.
+
+**Annotations.**
+- The console draws on its own canvas and sends strokes on ctl `annotate {id, strokes: [{color, width, points[≤ 256]}]}`
+  (normalised 0..65535 coordinates, ≤ 20 a second).
+- The helper draws them on a click-through, top-most, **capture-excluded** overlay, which fades after 5 s;
+  `annotate.clear` removes them.
+- Only `annotate.start` and `annotate.stop` are audited.
+
+**Reboot and reconnect (unattended).**
+- `power.reboot {id, reason}` needs `power` + `elevated`. With a person present under `notify`, the banner counts down
+  60 s with **Cancel**; under `ask` the person must allow it.
+- The server stores a **reconnect intent** (`ta.reconnect`: asset, technician, caps, until = now + 15 min). When the
+  device's next heartbeat arrives, the console Jumps again automatically. That is a new session, re-checked and audited
+  (`asset_jump_requested` with `reconnect: true`).
+
+**Interactive shell tabs (PTY).**
+- `ta-helper pty` uses ConPTY on Windows (inside a Job Object) and `forkpty` on macOS (a process group). Each tab is a
+  binary channel `pty:<id>` with input up and output down. Ctl `pty.open {id, shell, cols, rows}`, `pty.resize`,
+  `pty.close`. At most 4 tabs per participant and 6 per agent.
+- **Audit per line:**
+  1. The agent buffers input bytes until Enter.
+  2. It builds a "typed line" (printable characters, backspace applied, escape sequences dropped).
+  3. It sends `op_authorize pty.line` with `redactCommand(line)`, the SHA-256 of the raw bytes and the length, **then**
+     forwards the Enter.
+  4. A refusal discards the line (Ctrl+U is sent to the PTY).
+- On macOS the agent checks `tcgetattr` on the PTY: input typed while echo is off is audited as `[hidden input]`. On
+  Windows that is impossible (Q11).
+- Output is never logged. The one-command shell (v1) stays the default tab. The PTY tab needs a click: "Open an
+  interactive shell".
+
+**Saved scripts.**
+- `ta.script(company, id, name, shell, body ≤ 8 KiB, version, updated_by, updated_at)`, edited by `right/scripts`
+  (audited `script_saved` with SHA-256 and the version diff size).
+- Running a script sends the body to the agent over `ctl` (`shell.exec` with `scriptId` and `version`). The agent's
+  `op_authorize` summary carries `scriptId`, `version` and `sha256`, and the server checks that the SHA-256 equals
+  the stored version (so a modified copy is refused).
+
+**Accept (offline):**
+- vitest:
+  - clipboard: the length and hash in the audit, never the text (search the audit store); the rate limit;
+  - annotations: stroke schema bounds;
+  - PTY with a fake helper: a line is authorised before the Enter reaches the PTY, a refused line sends Ctrl+U, an
+    echo-off line is audited as `[hidden input]` (posix fake), and 5 tabs → `busy`;
+  - reboot: no `elevated` → refused; reconnect intent → exactly one new Jump after the heartbeat;
+  - scripts: a SHA mismatch → `not_authorized_by_server`.
+- Talio: shell tabs with "+ New shell" (the TASession board); the saved scripts picker; clipboard buttons and auto-sync
+  toggles appear only with consent.
+- **[HW]** ConPTY and forkpty with vim, PowerShell and zsh; clipboard with Thai text; overlay capture exclusion; reboot
+  of a domain PC and its automatic reconnection.
+
+### 14.6 M15: session recording (in the technician's console, encrypted for auditors)
+
+- **Recording keys:**
+  - Each auditor who wants to play recordings creates a **recording key pair** in their browser: ECDH P-256 through
+    WebCrypto.
+  - The private key is exported only as a **password-protected file** (PBKDF2-SHA-256, 600 000 iterations, then
+    AES-256-GCM) that the auditor downloads and keeps. It is never uploaded.
+  - The public key is stored in `ta.recording_key(company, id, auditor, public_jwk, created_at, revoked_at)` and is
+    shown with its thumbprint.
+  - At least two keys are recommended (Q9).
+- **Recording:**
+  - The session owner's console (web or app) records the decoded screen canvas with `canvas.captureStream(5)` and
+    `MediaRecorder` (WebM VP8, 1280 px wide at most, about 300 kbit/s, which is about 2.3 MB a minute).
+  - Chat lines, op names, and start and stop markers go in a JSON side track. No command text, no output, no file
+    names beyond what the audit already has.
+  - The data is cut into 4 MiB parts. Each part is encrypted with AES-256-GCM under a fresh **recording key** (one per
+    recording) with a counter nonce, and the part index and recording id as AAD.
+  - The recording key is wrapped for **every active auditor public key** (ECDH with an ephemeral key, HKDF-SHA-256,
+    then AES-KW).
+- **Upload:**
+  - `recordings.upload-url {sessionId, part, size, sha256}` → a Supabase Storage **signed upload URL** for the private
+    bucket `tassist-recordings` (no public read; no policy for API roles).
+  - The function checks the company quota (Q7), the session, and that the caller is the owner.
+  - `ta.recording(company, id, session_id, parts, bytes, sha256s[], wrapped_keys jsonb, started_at, ended_at, state)`.
+  - The server stores only ciphertext and never holds a key that opens it.
+- **Policy:** group or company `recording: off | optional | required`.
+  - **Optional:** the owner ticks "Record".
+  - **Required:** the console starts recording before it opens `screen`. The server expects `recording_started` within
+    60 s of `screen_view_authorized`, and otherwise flags `recording_missing` and stops authorising further ops (Q8).
+  - Under **any** recording, the agent's consent prompt and the banner say **"This session is recorded"**. An employee
+    who declines keeps chat but not `view`.
+- **Playback:**
+  - Auditors only (`audit.recordings`).
+  - The auditor picks a recording; the browser fetches signed download URLs (60 s), loads the auditor's key file
+    locally (password prompt), unwraps the recording key, decrypts and verifies each part, and plays it in a `<video>`
+    from a Blob.
+  - Every playback is audited (`recording_played`).
+- **Retention:** default 30 days and 600 MB for the project, with optional per-company quotas (Q7). The janitor deletes expired objects through the Storage API
+  from a cron-called function and audits `recording_deleted`. Over quota, the oldest are deleted first, and if a single
+  live recording would exceed the quota, recording stops with a banner on the console.
+- **Accept (offline):**
+  - vitest (protocol helper `recording-crypto.ts`, WebCrypto in Node):
+    - round-trip with two auditor keys; the wrong password on the key file fails;
+    - a flipped ciphertext bit fails authentication;
+    - parts reordered across recordings fail (AAD);
+    - the key file never contains the private key in clear.
+  - `tests/tassist-core.mjs`:
+    - upload URLs only for the owner, only within quota;
+    - `required` without `recording_started` → ops refused after 60 s (fake clock);
+    - playback only for auditors and audited.
+  - `tests/tassist-live.mjs`: a fake `MediaRecorder` produces parts; the uploads are ciphertext (no WebM magic bytes
+    `1A 45 DF A3` at the start of any uploaded body); the banner text reaches the fake endpoint.
+- **[HW]** A 30-minute recording on a real session stays within about 70 MB and plays in Chrome, Edge and Safari.
+
+### 14.7 M17: team chat, technician notes, canned messages, satisfaction survey
+
+- **Team chat (in session, technicians only):**
+  - the "Technicians" tab of the chat panel (TAScreen: Everyone / Technicians / Notes);
+  - relayed through the session mailbox to the other participants **only**: never to the endpoint, deleted on ack and
+    within 2 minutes, **not stored**;
+  - `signal.send` gains `team_chat {text ≤ 2000}`;
+  - audit `team_chat_message` with the length only.
+- **Notes:**
+  - `ta.note(company, id, session_id, asset_id, author, text ≤ 4000, created_at)`;
+  - visible to the session's technicians, to technicians who can see the computer, and to auditors;
+  - kept with the session record (90 days, the integration L4 rule), or 3 years when attached to a computer;
+  - audit `note_added` with the length.
+- **Canned messages:** `ta.canned(company, id, title, text ≤ 2000, order)`, edited by administrators; inserted into the
+  chat box locally (the employee still gets it through the E2E chat).
+- **Satisfaction survey:**
+  - After an attended session ends, the agent and the web endpoint show 1–5 stars and an optional comment (≤ 500
+    characters).
+  - It is sent once with `endpoint.survey {stars, comment}`. That is allowed within 10 minutes of the end, with the
+    endpoint token kept alive for this one action only.
+  - Stored in `ta.survey(company, session_id, stars, comment, at)`. Comments are deleted after 1 year (Q13); the
+    stars are kept.
+  - Reports go on the admin page (average per technician, per group, per month).
+  - Audit `survey_submitted` with the stars only.
+- **Accept (offline):**
+  - `tests/tassist-core.mjs`:
+    - team chat never reaches the endpoint mailbox, and no row remains after ack;
+    - a note is visible to an auditor and invisible to a technician of another company;
+    - the survey is accepted once, refused after 10 min or twice, and the comment is sanitised.
+  - `tests/tassist-pages.mjs`: the three chat tabs; the canned picker; the survey report.
+  - Agent vitest: the survey prompt after end (ScriptedUi).
+
+### 14.8 M16: credential vault (last; high risk)
+
+**Goal:** the "Vault accounts" tab and the "Started by / Initiating credentials" column of the reference. A stored
+account (typically a local administrator or a domain helpdesk account) is typed by the **agent** into a credential prompt,
+so that the **technician never sees the password and the server never sees it either**.
+
+- **Keys:**
+  - Each enrolled computer gets a second key, an **ECDH P-256 exchange key** (`devkey-kx`, the same storage as the device
+    key; D4). Its public key is in `ta.asset.kx_jwk` and is pinned by the console like the device key.
+  - The company also has a **vault custodian key pair** (ECDH P-256), made like the recording keys: the private key is a
+    password-protected file held by vault administrators, never uploaded.
+- **Storing an entry:**
+  - A technician with `right/vault_manage` and two-step types the username and password in the browser. The browser
+    encrypts the secret (AES-256-GCM, a fresh key per entry and computer), wrapped:
+    - (a) for **each computer** in the entry's scope (a group or a list), with that computer's `kx` public key;
+    - (b) for the custodian key.
+  - `ta.vault_entry(company, id, name, username_shown, scope, version, created_by, updated_at)` and
+    `ta.vault_blob(entry_id, asset_id, version, ciphertext, wrapped_key)`. The server stores only ciphertext.
+- **New computers in scope:** a vault administrator opens the vault page, loads the custodian key file (local), and the
+  page re-wraps pending entries for the new computers. Until then the entry shows "Not yet available on N computers".
+- **Use** (unattended only; `right/vault_use`; two-step; group policy `vaultAllowed`):
+  1. The technician picks the entry in the session ("Sign in with …").
+  2. `vault.inject` is authorised and audited.
+  3. The server mails the ciphertext for **this** computer to the device mailbox.
+  4. The agent decrypts locally with its `kx` key.
+  5. **Q10:** the helper types it **only** when the active desktop is the secure desktop (Winlogon: the sign-in screen,
+     Ctrl+Alt+Del, or a UAC credential prompt) **and** the focused element is a password field (UI Automation
+     `IsPassword`). On macOS it is not available in v2 (no login-window session).
+  6. Otherwise the agent refuses (`vault_inject_refused`, reason).
+  7. The plaintext is zeroed after use; it never touches disk, logs or the data channels.
+- **Rotation and deletion:** a new version re-wraps everything. Deleting an entry deletes all blobs. Removing a computer
+  deletes its blobs.
+- **Audit:** `vault_entry_saved`, `vault_entry_deleted`, `vault_rewrapped`, `vault_used` (entry, asset, session,
+  outcome), `vault_inject_refused`.
+- **Open risks (the owner should read these before M16 starts):**
+  1. **A compromised computer reveals every password scoped to it** (its `kx` key decrypts them). Keep scopes small; one
+     entry per group, like LAPS.
+  2. **The browser of whoever stores or re-wraps an entry sees the plaintext** (or holds the custodian key). An XSS in
+     Talio at that moment would leak it (integration S1: the strict CSP is still only a preview).
+  3. **The secure-desktop rule depends on the helper's checks.** A bug that types into a normal window would show the
+     password to a technician watching the screen. It needs a dedicated test pass on hardware.
+  4. **The server could mail an old ciphertext version** (rollback to a revoked password). The agent refuses a version
+     lower than the highest it has seen for that entry.
+  5. **Custodian key loss** means entries can no longer be extended to new computers. They must be re-entered.
+  6. **Domain accounts typed at a sign-in screen start a real session** as that account on the PC. What the technician
+     then does is audited only through the normal session ops.
+  7. A vault is a high-value target. If the company already has LAPS or a password manager, using that instead remains
+     the safer choice (v1-fixes §8.3).
+- **Accept (offline):**
+  - vitest:
+    - wrap and unwrap round-trip per computer;
+    - a computer outside the scope gets no blob;
+    - the agent refuses injection when the fake helper reports a normal desktop or a non-password field;
+    - a version rollback is refused;
+    - the plaintext never appears in the local log, the audit store, or ctl traffic (search all captured bytes);
+    - two-step and the right are enforced.
+  - Talio: the Vault accounts tab (entries, scope, availability); the "Initiating credentials" column shows the entry
+    **name** only.
+- **[HW]** Sign-in screen and UAC prompt injection on Windows 11; refusal in Notepad; LAPS-style local account rotation.
+
+### 14.9 Component map additions
+
+| Path | What |
+| --- | --- |
+| `packages/protocol/src/index.ts`, `schemas.ts`, `constants.ts`, `limits.ts` | 14.1 capabilities and ops; ctl `proc.*`, `svc.*`, `clipboard.*`, `annotate*`, `power.reboot`, `pty.*`, `session.end_action`, `vault.inject`; `team_chat`; limits (`clipboardChars 32768`, `ptyTabsPerParticipant 4`, `annotationPoints 256`, `recordingPartBytes 4 MiB`) |
+| `packages/protocol/src/recording-crypto.ts`, `vault-crypto.ts`, `keyfile.ts` | WebCrypto ECDH/HKDF/AES-KW/AES-GCM helpers and the password-protected key file format (shared by Talio and tests) |
+| `agents/helper/src/{pty,svc_control,overlay,lock,vault_win}.rs` | ConPTY and forkpty, SCM control, the annotation overlay, lock and sign-out, secure-desktop password injection |
+| `agents/node-agent/src/ops/{proc,clipboard,pty,endaction,power,vault,survey}.ts` | The agent side of each feature |
+| Talio `core/{scripts,recordings,vault,notes,survey}.ts`; `handle.ts` actions `scripts.*`, `recordings.*`, `vault.*`, `notes.*`, `canned.*`, `survey.report`, `endpoint.survey`, `autostart.*` | Server |
+| Talio `src/tassist/panels/{Pty,Scripts,Annotate,Clipboard,Recording,VaultUse}.tsx`, `Vault.tsx`, `Recordings.tsx`, `Survey.tsx` | Pages and panels |
+| Migration `2026-12-xx_tassist_v2b.sql` (additive) | `ta.script`, `ta.recording`, `ta.recording_key`, `ta.vault_entry`, `ta.vault_blob`, `ta.note`, `ta.canned`, `ta.survey`, `ta.reconnect`; `ta.asset.kx_jwk`; `ta.user_pref.autostart`; bucket `tassist-recordings` (private, no policies); RLS + FORCE + `ta_service` grants as for every `ta` table; janitor additions (recordings, survey comments, reconnect intents) |
+
+### 14.10 Checklist additions (continuing section 7)
+
+52. `system_manage` actions check PID reuse and the deny list (by resolved image path), and need per-action employee
+    confirmation when attended.
+53. Clipboard text, annotation strokes, PTY output, chat and team chat never reach the audit or any server table; only
+    lengths and hashes do. Team chat never reaches the endpoint.
+54. Every PTY line is authorised before its Enter reaches the shell; echo-off input is `[hidden input]` on posix.
+55. Saved scripts run only when the SHA-256 matches the stored version; editing needs `right/scripts`.
+56. A reboot needs `power` + `elevated` + policy. Reconnection is a new, fully checked Jump.
+57. The end action is stored by the agent and done locally on any end. A sign-out with a person present defaults to Cancel.
+58. Recordings are encrypted in the technician's browser before upload. The server stores only ciphertext and wrapped
+    keys, and no private key ever leaves an auditor's file. Playback is auditor-only and audited.
+59. Under any recording policy, the employee is told and the banner says "Recorded". Under `required`, a missing
+    recording stops authorisation.
+60. Recording storage stays within quota and retention (janitor); the bucket is private with signed URLs of ≤ 60 s.
+61. Vault secrets are encrypted per computer in the browser and decrypted only by the agent. Injection happens only into
+    a password field on the secure desktop; plaintext never reaches the logs, the disk or the data channels; version
+    rollback is refused.
+62. The new rights (`system_manage`, `scripts`, `vault_manage`, `vault_use`) default to "No access"; vault actions and
+    `system_manage` need two-step.
+63. Auto-start Jumps are real Jumps (rights, grants, policy, two-step, audit); at most 10 per technician and 10 live per
+    company.
+64. Survey comments are sanitised, accepted once within 10 minutes of the end, and deleted after 1 year.
+
+### 14.11 Audit events (additions to section 8)
+
+`process_kill_authorized` / `_denied` / `_finished`; `service_control_authorized` / `_denied` / `_finished`;
+`clipboard_in_authorized`, `clipboard_out_authorized` (length, sha256); `annotate_started` / `_stopped`;
+`power_reboot_authorized` / `_finished`; `reconnect_scheduled`; `pty_opened` / `pty_closed`; `pty_line_authorized` /
+`_denied` (commandRedacted, sha256, length, hidden); `script_saved` / `script_deleted`; `script_run_authorized`
+(scriptId, version, sha256); `session_end_action_set` / `_done`; `recording_key_added` / `_revoked`;
+`recording_started` / `recording_finished` / `recording_missing` / `recording_played` / `recording_deleted`;
+`vault_entry_saved` / `_deleted`; `vault_rewrapped`; `vault_used`; `vault_inject_refused`; `team_chat_message` (length);
+`note_added` (length); `canned_saved`; `survey_submitted` (stars); and the `autostart` / `reconnect` flags on
+`asset_jump_requested`.
+
+### 14.12 Free-plan budget additions (section 9)
+
+| Item | Cost | Note |
+| --- | --- | --- |
+| Auto-start (10 sessions for 8 h a day) | about 10 × 8 × 1 000 ≈ 80 000 calls a day if all ten stay active | **The idle timeout and the cap of 10 live per company are essential.** One technician using all 10 daily would need the paid plan; the Settings estimate shows it |
+| PTY line authorisations | 1 call per entered line | A busy hour of 200 lines = 200 calls |
+| Recording uploads | 1 call per 4 MiB part (signed URL) + Storage | **600 MB for the whole project** (the 1 GB Free storage minus the downloads), with optional lower per-company quotas (Settings) |
+| Recording playback | Storage egress | Within the 5 GB a month only if playback stays occasional |
+| Clipboard auto-sync | 1 call per change (authorise) | Rate-limited to 30 a minute |
+| Survey, notes, canned | Negligible | |
+
+The budget test (checklist 48) gains these at the reference load (one technician with 3 auto-starts, 20 recorded
+sessions a month) and must stay ≤ 450 k calls and ≤ 900 MB storage.
+
