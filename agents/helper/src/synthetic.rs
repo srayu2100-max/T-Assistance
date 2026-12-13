@@ -93,6 +93,23 @@ impl Perms for GrantedPerms {
     }
 }
 
+/// Development systems have no windows to ask with: every question is answered "no" (fail closed).
+struct NoUi;
+impl Ui for NoUi {
+    fn consent(&mut self, _r: ConsentRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>) {
+        done(ConsentAnswer::Denied);
+    }
+    fn sas(&mut self, _r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>) {
+        done(SasAnswer::Cancelled);
+    }
+    fn tray(&mut self, _on_help: Box<dyn Fn(String) + Send + Sync>) -> Result<(), String> {
+        Err("this system has no tray".into())
+    }
+    fn presence(&mut self) -> crate::presence::PresenceInfo {
+        crate::presence::PresenceInfo::nobody()
+    }
+}
+
 pub fn platform(events: Sender<BannerEvent>) -> Platform {
     Platform {
         name: "linux",
@@ -100,6 +117,7 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         injector: Box::new(CheckingInjector::default()),
         banner: Box::new(AlwaysVisibleBanner { events }),
         perms: Box::new(GrantedPerms),
+        ui: Box::new(NoUi),
         encoders: vec!["jpeg"],
         h264: std::sync::Arc::new(crate::h264::NoH264("Linux has no OS H.264 encoder (development build)".into())),
         unsupported: None,

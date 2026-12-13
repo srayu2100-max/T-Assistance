@@ -6,7 +6,9 @@ mod banner;
 mod capture;
 mod cg;
 mod input;
+pub mod presence;
 mod sck;
+mod ui;
 mod vt;
 
 pub use banner::run_main_loop;
@@ -56,6 +58,7 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         injector: Box::new(input::CgInjector::default()),
         banner: Box::new(banner::PanelBanner::new(events)),
         perms: Box::new(MacPerms),
+        ui: Box::new(ui::MacUi::default()),
         encoders: vec!["jpeg"],
         h264: std::sync::Arc::new(vt::VtFactory),
         unsupported: os_unsupported(),

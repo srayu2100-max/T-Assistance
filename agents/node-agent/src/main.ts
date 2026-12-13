@@ -17,10 +17,11 @@ function fatal(msg: string): never {
 
 async function main(): Promise<void> {
   // Service mode (design D4): the installer's service host starts `agent service`; nothing else may.
+  const bundledConfig = join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json");
   if (process.argv[2] === "service") {
     const sp = serviceProblem();
     if (sp) fatal(sp);
-    await runService(process.argv.slice(3));
+    await runService(process.argv.slice(3), bundledConfig);
     return;
   }
   // 1. Never run with elevated rights (design 6.4 item 21).
@@ -30,7 +31,6 @@ async function main(): Promise<void> {
   // 2. Configuration. Strict is the default: the file IT installed next to the agent is the only source.
   // Nothing the employee's environment says (NODE_ENV, TASSIST_SERVER_URL, a file path) changes that;
   // only an explicit development run (TASSIST_DEV=1, loopback server only) may use --config.
-  const bundledConfig = join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json");
   let file: string;
   try {
     file = chooseConfigFile(process.argv, process.env, bundledConfig);

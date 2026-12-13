@@ -1,6 +1,5 @@
 // `agent service`: the entry the installer's service host runs (design D4). It reads the configuration the installer wrote, then runs the DeviceService until it is stopped.
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { ConfigError, loadAgentConfig, resolveHelperPath } from "../config.js";
 import { LocalLog } from "../locallog.js";
 import { DeviceService } from "./service.js";
@@ -8,14 +7,14 @@ import { HelperDeviceKey } from "./devkey.js";
 import { HelperPresence } from "./presence.js";
 import { serviceDataDir, serviceLogDir } from "./state.js";
 
-export async function runService(argv: string[]): Promise<void> {
+export async function runService(argv: string[], bundledConfig: string): Promise<void> {
   const fail = (m: string): never => {
     process.stderr.write(`T-Assistance service: ${m}\n`);
     process.exit(1);
   };
   const dataDir = serviceDataDir();
   const i = argv.indexOf("--config");
-  const file = i >= 0 && argv[i + 1] ? argv[i + 1]! : join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agent.config.json");
+  const file = i >= 0 && argv[i + 1] && process.env.TASSIST_DEV === "1" ? argv[i + 1]! : bundledConfig;
   let config;
   try {
     config = loadAgentConfig({ file });

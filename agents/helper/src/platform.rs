@@ -148,6 +148,50 @@ pub trait Perms: Send {
     fn request(&mut self, kind: PermKind) -> PermState;
 }
 
+/// The consent dialog of an unattended `ask` (design 5.4): who wants to do what, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentRequest {
+    /// One line: name, account, company, department (already cleaned).
+    pub technician: String,
+    /// What they ask for, in the protocol's capability names.
+    pub caps: Vec<String>,
+    pub reason: Option<String>,
+    /// After this long with no answer the dialog closes and counts as "no".
+    pub timeout: std::time::Duration,
+    /// How many digits the person will have to type afterwards.
+    pub sas_digits: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentAnswer {
+    Allowed,
+    Denied,
+    TimedOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SasRequest {
+    pub technician: String,
+    pub digits: usize,
+    pub timeout: std::time::Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SasAnswer {
+    Typed(String),
+    Cancelled,
+}
+
+/// The helper's own windows: the consent dialog, the security code entry, the "Get help" tray, and the presence reading.
+/// Dialogs never block the desk loop: the answer comes through the callback, from any thread.
+pub trait Ui: Send {
+    fn consent(&mut self, r: ConsentRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>);
+    fn sas(&mut self, r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>);
+    /// Shows the tray icon with "Get help". `on_help` gets the problem text the person typed and sent.
+    fn tray(&mut self, on_help: Box<dyn Fn(String) + Send + Sync>) -> Result<(), String>;
+    fn presence(&mut self) -> crate::presence::PresenceInfo;
+}
+
 /// Everything the desk loop needs from the OS.
 pub struct Platform {
     pub name: &'static str,
@@ -155,6 +199,7 @@ pub struct Platform {
     pub injector: Box<dyn Injector>,
     pub banner: Box<dyn Banner>,
     pub perms: Box<dyn Perms>,
+    pub ui: Box<dyn Ui>,
     pub encoders: Vec<&'static str>,
     /// The OS H.264 encoder (Media Foundation, VideoToolbox), or `NoH264` with the reason. The desk advertises `h264`
     /// only when `availability()` is Ok and says why in `hello` otherwise.

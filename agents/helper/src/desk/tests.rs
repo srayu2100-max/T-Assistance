@@ -68,6 +68,35 @@ struct Probe {
     hidden: AtomicU32,
     grabs: AtomicU32,
     banner_shows: Mutex<Vec<(Vec<String>, Vec<ButtonSpec>)>>,
+    consents: Mutex<Vec<ConsentRequest>>,
+    consent_cb: Mutex<Option<Box<dyn FnOnce(ConsentAnswer) + Send>>>,
+    sases: Mutex<Vec<SasRequest>>,
+    sas_cb: Mutex<Option<Box<dyn FnOnce(SasAnswer) + Send>>>,
+    tray_cb: Mutex<Option<Box<dyn Fn(String) + Send + Sync>>>,
+    tray_error: Mutex<Option<String>>,
+    presence: Mutex<crate::presence::PresenceInfo>,
+}
+
+struct FakeUi(Arc<Probe>);
+impl Ui for FakeUi {
+    fn consent(&mut self, r: ConsentRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>) {
+        self.0.consents.lock().unwrap().push(r);
+        *self.0.consent_cb.lock().unwrap() = Some(done);
+    }
+    fn sas(&mut self, r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>) {
+        self.0.sases.lock().unwrap().push(r);
+        *self.0.sas_cb.lock().unwrap() = Some(done);
+    }
+    fn tray(&mut self, on_help: Box<dyn Fn(String) + Send + Sync>) -> Result<(), String> {
+        if let Some(e) = self.0.tray_error.lock().unwrap().clone() {
+            return Err(e);
+        }
+        *self.0.tray_cb.lock().unwrap() = Some(on_help);
+        Ok(())
+    }
+    fn presence(&mut self) -> crate::presence::PresenceInfo {
+        self.0.presence.lock().unwrap().clone()
+    }
 }
 
 struct FakeCapture {
@@ -273,6 +302,7 @@ impl Rig {
                     injector: Box::new(FakeInjector(p2.clone())),
                     banner: Box::new(FakeBanner { probe: p2.clone(), events: helper_tx, confirm: o.confirm_banner }),
                     perms: Box::new(FakePerms(o.screen)),
+                    ui: Box::new(FakeUi(p2.clone())),
                     encoders: vec!["jpeg"],
                     features: vec!["screen"],
                 }
@@ -330,7 +360,8 @@ fn handshake_displays_and_unsupported() {
     assert_eq!(m[0]["encoders"], json!(["jpeg"]));
     assert_eq!(m[1]["t"], "displays");
     assert_eq!(m[1]["list"][0]["width"], 640);
-    assert_eq!(m[2]["code"], "unsupported");
+    assert_eq!(m[2]["t"], "presence");
+    assert_eq!(m[2]["present"], false);
     assert_eq!(m[3]["code"], "bad_message");
     assert_eq!(m[4]["code"], "bad_message");
 }
@@ -949,4 +980,136 @@ fn the_reopen_budget_is_one_per_window_and_empty_output_is_judged_by_the_injecte
     assert!(!g.may_reopen(t0 + Duration::from_secs(100), true), "still empty after the reopen: give up");
     g.output(false);
     assert!(g.may_reopen(t0 + Duration::from_secs(100), true), "a real unit clears the verdict");
+}
+
+// ------------------------------------------------------- unattended dialogs (M4)
+
+fn ask_msg() -> Value {
+    json!({"t":"consent.ask","technician":{"displayName":"Anna Technician","account":"anna","company":"Hotel One"},"caps":["sysinfo","shell"],"reason":"Printer is down","sasDigitsLength":6,"timeoutS":60})
+}
+
+#[test]
+fn consent_allowed_grants_exactly_what_was_asked() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(ask_msg());
+    wait("the dialog", || !r.probe.consents.lock().unwrap().is_empty());
+    let asked = r.probe.consents.lock().unwrap()[0].clone();
+    assert_eq!(asked.technician, "Anna Technician (anna, Hotel One)");
+    assert_eq!(asked.caps, vec!["sysinfo", "shell"]);
+    assert_eq!(asked.reason.as_deref(), Some("Printer is down"));
+    assert_eq!(asked.timeout, Duration::from_secs(60));
+    assert!(!r.has("consent.result"), "no answer until the person answers");
+    (r.probe.consent_cb.lock().unwrap().take().unwrap())(ConsentAnswer::Allowed);
+    wait("the result", || r.has("consent.result"));
+    let m = r.out.json().into_iter().find(|m| m["t"] == "consent.result").unwrap();
+    assert_eq!(m["granted"], json!(["sysinfo", "shell"]));
+    r.finish();
+}
+
+#[test]
+fn consent_denied_and_timed_out_both_say_null() {
+    for answer in [ConsentAnswer::Denied, ConsentAnswer::TimedOut] {
+        let r = Rig::start(Opts::default());
+        r.hello();
+        r.send(ask_msg());
+        wait("the dialog", || !r.probe.consents.lock().unwrap().is_empty());
+        (r.probe.consent_cb.lock().unwrap().take().unwrap())(answer);
+        wait("the result", || r.has("consent.result"));
+        assert!(r.out.json().into_iter().find(|m| m["t"] == "consent.result").unwrap()["granted"].is_null());
+        r.finish();
+    }
+}
+
+#[test]
+fn consent_ask_is_validated_and_one_dialog_at_a_time() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"consent.ask","technician":{"displayName":"A"},"caps":["root"],"sasDigitsLength":6,"timeoutS":60}));
+    wait("an error", || r.last_error().is_some());
+    assert_eq!(r.last_error().as_deref(), Some("bad_message"));
+    r.send(json!({"t":"consent.ask","caps":["sysinfo"],"sasDigitsLength":6,"timeoutS":60}));
+    wait("a second error", || r.out.json().iter().filter(|m| m["t"] == "error").count() == 2);
+    assert!(r.probe.consents.lock().unwrap().is_empty(), "nothing was shown for a bad request");
+    r.send(ask_msg());
+    wait("the dialog", || !r.probe.consents.lock().unwrap().is_empty());
+    r.send(ask_msg());
+    wait("busy", || r.last_error().as_deref() == Some("busy"));
+    assert_eq!(r.probe.consents.lock().unwrap().len(), 1);
+    r.finish();
+}
+
+#[test]
+fn control_characters_are_stripped_from_the_dialog_text() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"consent.ask","technician":{"displayName":"A\u{0007}nna\u{202e}"},"caps":["chat"],"reason":"line1\nline2\u{0000}","sasDigitsLength":6,"timeoutS":9999}));
+    wait("the dialog", || !r.probe.consents.lock().unwrap().is_empty());
+    let a = r.probe.consents.lock().unwrap()[0].clone();
+    assert!(!a.technician.contains('\u{7}'));
+    assert_eq!(a.reason.as_deref(), Some("line1\nline2"));
+    assert_eq!(a.timeout, Duration::from_secs(600), "the wait is bounded");
+    r.finish();
+}
+
+#[test]
+fn the_security_code_is_returned_only_if_it_is_the_right_number_of_digits() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"sas.ask","technician":"Anna","digits":6,"timeoutS":120}));
+    wait("the dialog", || !r.probe.sases.lock().unwrap().is_empty());
+    (r.probe.sas_cb.lock().unwrap().take().unwrap())(SasAnswer::Typed("123456".into()));
+    wait("typed", || r.has("sas.typed"));
+    assert_eq!(r.out.json().into_iter().find(|m| m["t"] == "sas.typed").unwrap()["digits"], "123456");
+    // too short, not digits, or cancelled: the agent gets `cancelled`, never a code
+    for bad in [SasAnswer::Typed("12345".into()), SasAnswer::Typed("12a456".into()), SasAnswer::Cancelled] {
+        let before = r.out.json().iter().filter(|m| m["t"] == "error").count();
+        r.send(json!({"t":"sas.ask","technician":"Anna","digits":6,"timeoutS":120}));
+        wait("the dialog", || r.probe.sas_cb.lock().unwrap().is_some());
+        (r.probe.sas_cb.lock().unwrap().take().unwrap())(bad);
+        wait("cancelled", || r.out.json().iter().filter(|m| m["t"] == "error").count() > before);
+        assert_eq!(r.last_error().as_deref(), Some("cancelled"));
+    }
+    assert_eq!(r.out.json().iter().filter(|m| m["t"] == "sas.typed").count(), 1);
+    r.finish();
+}
+
+#[test]
+fn get_help_text_is_cut_at_500_characters_and_empty_text_is_dropped() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"tray.enable"}));
+    wait("the tray", || r.probe.tray_cb.lock().unwrap().is_some());
+    r.send(json!({"t":"tray.enable"})); // twice is fine
+    let cb = r.probe.tray_cb.lock().unwrap().take().unwrap();
+    cb("   ".into());
+    cb("x".repeat(900));
+    wait("the request", || r.has("help.request"));
+    let reqs: Vec<Value> = r.out.json().into_iter().filter(|m| m["t"] == "help.request").collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["problem"].as_str().unwrap().chars().count(), 500);
+    r.finish();
+}
+
+#[test]
+fn a_tray_that_cannot_be_shown_is_reported() {
+    let r = Rig::start(Opts::default());
+    *r.probe.tray_error.lock().unwrap() = Some("no tray here".into());
+    r.hello();
+    r.send(json!({"t":"tray.enable"}));
+    wait("an error", || r.last_error().is_some());
+    assert_eq!(r.last_error().as_deref(), Some("tray_unavailable"));
+    r.finish();
+}
+
+#[test]
+fn presence_is_answered_from_the_platform() {
+    let r = Rig::start(Opts::default());
+    *r.probe.presence.lock().unwrap() = crate::presence::PresenceInfo { console_user: Some("ann".into()), locked: false, idle_s: Some(7), ..Default::default() };
+    r.hello();
+    r.send(json!({"t":"presence"}));
+    wait("presence", || r.has("presence"));
+    let m = r.out.json().into_iter().find(|m| m["t"] == "presence").unwrap();
+    assert_eq!((m["present"].as_bool(), m["idleS"].as_u64(), m["user"].as_str()), (Some(true), Some(7), Some("ann")));
+    r.finish();
 }
