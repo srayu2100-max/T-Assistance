@@ -10,6 +10,7 @@ export const PROTOCOL_VERSION = 2;
 export const PROTOCOL_V3 = 3;
 /** Domain separator of the device key's signature over a commit (unattended sessions, design D4). */
 export const DEVICE_COMMIT_DOMAIN = "tassist-device-commit-v1\n";
+export const DEVICE_ENROL_DOMAIN = "tassist-device-enrol-v1\n";
 /** Domain separator of a device request proof (design D4). */
 export const DEVICE_PROOF_DOMAIN = "tassist-device-v1\n";
 

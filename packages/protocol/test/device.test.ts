@@ -14,6 +14,7 @@ import {
   TaJoinRequestSchema,
   bytesToBase64Url,
   deviceCommitMessage,
+  deviceEnrolMessage,
   deviceKeyThumbprint,
   deviceProofMessage,
   LIMITS,
@@ -39,7 +40,7 @@ const participant = {
 };
 
 describe("enrolment", () => {
-  const ok = { token, tenant, protocol: 3, deviceKey: key, facts };
+  const ok = { token, tenant, protocol: 3, deviceKey: key, proof: "P".repeat(86), facts };
   it("accepts a good request and returns pending", () => {
     expect(TaEnrolRequestSchema.safeParse(ok).success).toBe(true);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, facts: { ...facts, platform: "macos", serial: "C02X", domainJoined: null, mdmManaged: true } }).success).toBe(true);
@@ -54,6 +55,13 @@ describe("enrolment", () => {
     expect(TaEnrolRequestSchema.safeParse({ ...ok, facts: { ...facts, platform: "linux" } }).success).toBe(false);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, deviceKey: { ...key, crv: "P-384" } }).success).toBe(false);
+  });
+  it("the enrolment must carry a 64-byte proof of the key and the proof message is fixed", () => {
+    expect(TaEnrolRequestSchema.safeParse({ token, tenant, protocol: 3, deviceKey: key, facts }).success).toBe(false);
+    expect(TaEnrolRequestSchema.safeParse({ ...ok, proof: "P".repeat(85) }).success).toBe(false);
+    expect(deviceEnrolMessage(tenant, "a".repeat(64))).toBe(`tassist-device-enrol-v1\n${tenant}\n${"a".repeat(64)}`);
+    expect(() => deviceEnrolMessage(tenant, "A".repeat(64))).toThrow();
+    expect(() => deviceEnrolMessage("x\ny", "a".repeat(64))).toThrow();
   });
   it("a protocol 3 agent may join an attended session with protocol 3 (and 2 still works)", () => {
     const j = { code: "123456789", tenant, endpoint: { kind: "agent", platform: "windows" }, deviceKey: key };
