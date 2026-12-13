@@ -1,3 +1,4 @@
+import "./zod-config.js";
 import type { Capability } from "@t-assistance/protocol";
 import "./style.css";
 import { JoinFailure, WebEndpoint, type ApprovalRequest } from "./endpoint.js";
