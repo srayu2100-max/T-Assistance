@@ -56,12 +56,13 @@ fn lock_dll_search() {}
 
 /// A name for this download's pending-join file. It only has to be different for every download (create_new settles a tie), not secret, so it is
 /// the SHA-256 of the time, the process id and an address; std's random hasher is avoided on purpose, because on Windows it pulls in one more DLL
-/// (bcryptprimitives.dll) that is not a KnownDLL.
-fn random_u64() -> u64 {
+/// (bcryptprimitives.dll) that is not a KnownDLL. `attempt` (the retry index) goes into the seed: with the clock not moved, a retry still gets a new name.
+fn random_u64(attempt: u32) -> u64 {
     let marker = 0u8;
     let mut seed = Vec::new();
     seed.extend_from_slice(&std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0).to_le_bytes());
     seed.extend_from_slice(&std::process::id().to_le_bytes());
+    seed.extend_from_slice(&attempt.to_le_bytes());
     seed.extend_from_slice(&(&marker as *const u8 as usize).to_le_bytes());
     seed.extend_from_slice(&std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into_bytes());
     let h = sha256_of(&seed);
@@ -111,8 +112,8 @@ fn run() -> Result<i32, String> {
         if valid_ticket(j) {
             // L2: a file of its own per download; create_new never replaces another download's ticket
             let mut written = None;
-            for _ in 0..8 {
-                let name = pending_join_name(random_u64());
+            for attempt in 0..8u32 {
+                let name = pending_join_name(random_u64(attempt));
                 let p = pending_join_path(&lad, &name);
                 if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
                 match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
