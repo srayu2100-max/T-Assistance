@@ -1,22 +1,17 @@
+import "./zod-config.js";
 import type { Capability } from "@t-assistance/protocol";
 import "./style.css";
 import { JoinFailure, WebEndpoint, type ApprovalRequest } from "./endpoint.js";
 import { promptText } from "./model.js";
-import { downloadPath, detectOs, groupCode, helpLookup } from "./help-lookup.js";
+import { detectOs, foundFromLookup, foundFromStatus, groupInput, helpLookup, linkStatus, prefillFromSearch, warnsOnDownload, type Found, type Os } from "./help-lookup.js";
+import { STRINGS, pickLang, type Key, type Lang } from "./help-i18n.js";
+import { codeStep, el, foundCard, header, problemCard, waitingCard, type Mode } from "./help-view.js";
 
 /**
- * View-and-chat web endpoint: the no-install fallback an employee opens in a desktop browser.
+ * The employee help page (docs/design/help-redesign.md): /help (code first), /d/<link> (an e-mailed link) and the legacy help.html#t=<tenant>,
+ * plus the view-and-chat web endpoint: the no-install fallback an employee opens in a desktop browser.
  * Every string below reaches the page through textContent, never innerHTML.
  */
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { class?: string } = {}, ...kids: Array<Node | string>): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  const { class: cls, ...rest } = props;
-  Object.assign(e, rest);
-  if (cls) e.className = cls;
-  for (const k of kids) e.append(k);
-  return e;
-}
-
 const app = document.getElementById("app");
 if (!app) throw new Error("Missing #app element");
 
@@ -32,13 +27,24 @@ document.body.prepend(banner);
 // function which company it belongs to (docs/design/v2-ways-to-help.md D-W1).
 const fn = document.querySelector('meta[name="ta-function"]')?.getAttribute("content") ?? "";
 const hashTenant = /^#?t=([A-Za-z2-7]{16})$/.exec(location.hash)?.[1];
-const codeFirst = !!fn && !hashTenant;
 let ep: WebEndpoint = makeEndpoint(hashTenant);
 function makeEndpoint(tenant?: string): WebEndpoint {
   return new WebEndpoint({ baseUrl: fn.replace(/\/+$/, ""), ...(fn && tenant ? { tenant } : {}), fetchFn: fetch.bind(window), WebSocketCtor: WebSocket, RTCPeerConnection });
 }
 
-const status = el("p", { role: "status", class: "muted" });
+
+// What the page is showing. Kept in memory only: the code and the link are never written to storage (item 71).
+const linkPath = /^\/d\/([A-Za-z0-9_-]{43})\/?$/.exec(location.pathname)?.[1];
+const mode: "legacy" | "code" | "link" = !fn || hashTenant ? "legacy" : linkPath ? "link" : "code";
+type Step = "code" | "waiting" | "found" | "problem" | "joined";
+const st: { lang: Lang; os: Os; mode: typeof mode; step: Step; code: string; found?: Found; problem?: Key; busy: boolean; msg?: () => string } = {
+  lang: pickLang(location.search, navigator.languages ?? [navigator.language]),
+  os: detectOs({ userAgent: navigator.userAgent, platform: navigator.platform, maxTouchPoints: navigator.maxTouchPoints, userAgentData: (navigator as { userAgentData?: { platform?: string; mobile?: boolean } }).userAgentData }),
+  mode, step: mode === "link" ? "waiting" : "code", code: "", busy: false,
+};
+const T = (): Record<Key, string> => STRINGS[st.lang];
+
+const status = el("p", { role: "status", class: "status" });
 const prompts = el("div");
 const chat = el("div", { class: "card" });
 const chatLog = el("div", { id: "chatlog" });
@@ -91,7 +97,7 @@ function showRequest(req: ApprovalRequest): void {
         // Called inside this click handler: the browser requires a user gesture, and nothing is captured before it.
         screen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       } catch {
-        status.textContent = "Screen sharing was cancelled, so the screen is not shared.";
+        say(() => "Screen sharing was cancelled, so the screen is not shared.");
       }
     }
     ep.approve(req.participantId, granted, screen);
@@ -136,7 +142,7 @@ ep.on((e) => {
       prompts.append(el("div", { class: `notice ${e.level}` }, e.text));
       break;
     case "ended":
-      status.textContent = `The session is over (${e.reason}). Nothing is shared any more. You can close this page.`;
+      say(() => `The session is over (${e.reason}). Nothing is shared any more. You can close this page.`);
       prompts.replaceChildren();
       chat.hidden = true;
       endBtn.hidden = true;
@@ -147,82 +153,121 @@ ep.on((e) => {
 }
 listen();
 
-const form = el("form", { id: "join" });
-const code = el("input", { id: "code", name: "code", type: "text", inputMode: "numeric", autocomplete: "off", required: true, ...(codeFirst ? { placeholder: "123 456 789", maxLength: 16 } : {}) });
-const go = el("button", { type: "submit", class: "primary", textContent: "Continue" });
-form.append(el("label", { htmlFor: "code" }, codeFirst ? "Type the help code IT gave you " : "Enter the code from your technician "), code, " ", go);
+
+const shell = el("div", { id: "shell" });
+
+/** One status line: in the code step's own line when that is on screen, else in the line under the card. */
+function say(msg?: () => string): void {
+  if (msg) st.msg = msg; else delete st.msg;
+  paintMsg();
+}
+function paintMsg(): void {
+  const text = st.msg ? st.msg() : "";
+  const inCard = shell.querySelector<HTMLElement>("#msg");
+  if (inCard) { inCard.textContent = text; status.textContent = ""; } else status.textContent = text;
+}
+
+/** Rebuilds the screen from `st`. Called after every change (a language switch included), so nothing is out of step. */
+function render(): void {
+  const t = T();
+  document.documentElement.lang = st.lang;
+  document.title = `${t.mark} · ${t.title}`;
+  const hooks = { lang: st.lang, onLang: (l: Lang) => { st.lang = l; render(); }, showReset: st.step === "found", onReset: reset };
+  let card: HTMLElement | undefined;
+  let focusCode: (() => void) | undefined;
+  if (st.step === "code") {
+    const c = codeStep(t);
+    const had = shell.contains(document.activeElement) && (document.activeElement as HTMLElement | null)?.id === "code";
+    c.code.value = st.code;
+    c.go.disabled = st.busy;
+    c.code.addEventListener("input", () => {
+      const g = groupInput(c.code.value, c.code.selectionStart ?? c.code.value.length);
+      c.code.value = g.value; c.code.setSelectionRange(g.caret, g.caret); st.code = g.value;
+    });
+    c.code.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text");
+      if (text === undefined) return;
+      e.preventDefault();   // the box holds 11 characters: a paste with spaces or dashes must be grouped before it is cut
+      const a = c.code.selectionStart ?? c.code.value.length, b = c.code.selectionEnd ?? a;
+      const g = groupInput(c.code.value.slice(0, a) + text + c.code.value.slice(b), a + text.length);
+      c.code.value = g.value; c.code.setSelectionRange(g.caret, g.caret); st.code = g.value;
+    });
+    c.form.addEventListener("submit", (e) => { e.preventDefault(); void submitCode(); });
+    card = c.root;
+    if (had) focusCode = () => { c.code.focus(); const n = st.code.length; c.code.setSelectionRange(n, n); };
+  } else if (st.step === "waiting") card = waitingCard(t.checkingLink);
+  else if (st.step === "problem") card = problemCard(t[st.problem ?? "badLink"]);
+  else if (st.step === "found" && st.found) card = foundCard(t, st.found, st.os, st.mode === "link" ? "link" : "code", { keepHint: warnsOnDownload(navigator.userAgent), ...(st.mode === "code" ? { onShare: () => void shareInBrowser() } : {}) });
+  shell.replaceChildren(header(t, hooks), ...(card ? [card] : []), status);
+  paintMsg();
+  focusCode?.();
+}
+
+function reset(): void {
+  // "Use a different code": the field, the result and the messages are forgotten; from an e-mailed link the address goes back to /help.
+  st.step = "code"; st.code = ""; delete st.found; delete st.problem; st.busy = false; say();
+  if (st.mode === "link") { st.mode = "code"; try { history.replaceState(null, "", "/help"); } catch { /* the address stays; the page still works */ } }
+  render();
+}
 
 /** Starts the browser screen-share path: the same join as before, with the code and the company key. */
 async function joinInBrowser(codeText: string): Promise<void> {
   const { technician } = await ep.join(codeText);
-  form.hidden = true;
-  status.textContent = `Connecting you with ${technician.displayName}. Nothing is shared until you say so.`;
+  st.step = "joined";
+  say(() => `Connecting you with ${technician.displayName}. Nothing is shared until you say so.`);
+  render();
   await ep.connect();
   chat.hidden = false;
   endBtn.hidden = false;
 }
 
-const found = el("div", { id: "found" });
-found.hidden = true;
-const SYSTEM_NAME = { win: "Windows", mac: "Mac" } as const;
-const FIRST_OPEN = { win: "First time only: Windows may say \u201CProtect your PC\u201D. Click More info, then Run anyway.", mac: "First time only: System Settings \u203A Privacy & Security \u203A Open Anyway." } as const;
-/** The answer step: who is waiting, ONE download button, the "already have it" hint and the no-install choice. */
-function showFound(f: { tenant: string; company: string; technician: { displayName: string; account?: string }; link: string }, typed: string): void {
-  form.hidden = true;
-  status.textContent = "";
-  const os = detectOs({ userAgent: navigator.userAgent, platform: navigator.platform, userAgentData: (navigator as { userAgentData?: { platform?: string } }).userAgentData });
-  const who = el("div", { class: "card", id: "who" });
-  who.append(el("h2", {}, `${f.technician.displayName} from IT is ready to help you`));
-  if (f.technician.account) who.append(el("div", {}, `Talio account: ${f.technician.account}`));
-  who.append(el("div", {}, `Company: ${f.company}`));
-  who.append(el("p", { class: "muted" }, "Check that this is the person who called you. Nothing is shared until you say so."));
-  const dl = el("div", { class: "card", id: "dl" });
-  if (os === "other") {
-    dl.append(el("h2", {}, "Open this page on the computer that needs help"));
-    dl.append(el("div", { class: "row" }, el("a", { class: "btn primary", id: "dlWin", href: downloadPath(f.link, "win") }, "Download support app for Windows"), el("a", { class: "btn", id: "dlMac", href: downloadPath(f.link, "mac") }, "Download support app for Mac")));
-  } else {
-    const other = os === "win" ? "mac" : "win";
-    const main = el("a", { class: "btn primary", id: "dlMain", href: downloadPath(f.link, os) }, "Download support app");
-    main.setAttribute("data-os", os);
-    dl.append(el("div", { class: "row" }, main));
-    dl.append(el("p", { class: "muted" }, `For ${SYSTEM_NAME[os]}. `, el("a", { id: "dlOther", href: downloadPath(f.link, other) }, `Other system: ${SYSTEM_NAME[other]}`)));
-    dl.append(el("p", { class: "muted", id: "firstOpen" }, FIRST_OPEN[os]));
+async function shareInBrowser(): Promise<void> {
+  const f = st.found;
+  if (!f?.tenant) return;
+  ep = makeEndpoint(f.tenant);
+  listen();
+  say(() => "Joining...");
+  try { await joinInBrowser(st.code); } catch (err) {
+    say(() => (err instanceof JoinFailure ? err.message : "Something went wrong. Try again."));
+    st.step = "found"; render();
   }
-  dl.append(el("p", { id: "haveApp" }, "Already have the app? Open it and type the code ", el("b", { class: "sas", id: "codeShown" }, groupCode(typed)), "."));
-  const alt = el("div", { class: "card", id: "noInstall" });
-  const share = el("button", { type: "button", id: "browserShare", textContent: "Share your screen in the browser instead" });
-  alt.append(el("p", {}, "Cannot install apps? ", share));
-  share.onclick = async () => {
-    share.disabled = true;
-    ep = makeEndpoint(f.tenant);
-    listen();
-    status.textContent = "Joining...";
-    try { await joinInBrowser(typed); found.hidden = true; } catch (err) {
-      status.textContent = err instanceof JoinFailure ? err.message : "Something went wrong. Try again.";
-      share.disabled = false;
-    }
-  };
-  found.replaceChildren(who, dl, alt);
-  found.hidden = false;
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  go.disabled = true;
-  status.textContent = codeFirst ? "Checking the code..." : "Joining...";
+async function submitCode(): Promise<void> {
+  if (st.busy) return;
+  st.busy = true; render();
   try {
-    if (codeFirst) {
-      const r = await helpLookup(fetch.bind(window), fn, code.value);
-      if (!r.ok) { status.textContent = r.message; go.disabled = false; return; }
-      status.textContent = "";
-      showFound(r.found, code.value);
+    if (st.mode === "legacy") {
+      say(() => "Joining...");
+      await joinInBrowser(st.code);
       return;
     }
-    await joinInBrowser(code.value);
+    say(() => T().checking); paintMsg();
+    const r = await helpLookup(fetch.bind(window), fn, st.code);
+    if (!r.ok) { say(() => T()[r.key]); return; }
+    st.found = foundFromLookup(r.found); st.step = "found"; say();
   } catch (err) {
-    status.textContent = err instanceof JoinFailure ? err.message : "Something went wrong. Try again.";
-    go.disabled = false;
-  }
-});
+    say(() => (err instanceof JoinFailure ? err.message : "Something went wrong. Try again."));
+  } finally { st.busy = false; render(); }
+}
 
-app.append(el("div", { class: "brand" }, "T-Assistance"), el("h1", {}, "Get help from IT"), form, status, found, prompts, chat, endBtn);
+async function openLink(link: string): Promise<void> {
+  const r = await linkStatus(fetch.bind(window), fn, link);
+  if (r.ok) { st.found = foundFromStatus(link, r.status); st.step = "found"; } else { st.problem = r.key === "offline" ? "offline" : r.key === "tooMany" ? "tooMany" : "badLink"; st.step = "problem"; }
+  render();
+}
+
+// ?c=<9 digits> fills the box and is removed from the address at once; the page never submits by itself (D-H9, item 72).
+if (st.mode === "code") {
+  const q = new URLSearchParams(location.search);
+  if (q.has("c")) {
+    const c = prefillFromSearch(location.search);   // only exactly 9 digits fill the box; whatever else was there is dropped all the same
+    if (c) st.code = c;
+    q.delete("c");
+    try { history.replaceState(null, "", location.pathname + (q.size ? "?" + q.toString() : "") + location.hash); } catch { /* ignore */ }
+  }
+}
+
+app.append(shell, prompts, chat, endBtn);
+render();
+if (st.mode === "link" && linkPath) void openLink(linkPath);
