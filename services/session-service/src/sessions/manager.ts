@@ -25,7 +25,7 @@ import {
   type VerifiedTechnician,
   type ConsentDecision,
 } from "@t-assistance/protocol";
-import { ENDPOINT_CAPABILITIES, canInvite, intersect, isTech, roleCaps } from "../auth/roles.js";
+import { endpointCaps, canInvite, intersect, isTech, roleCaps } from "../auth/roles.js";
 import type { Ctx } from "../ctx.js";
 import { recordAudit, recordAuditBestEffort, techActor } from "../ctx.js";
 import { HttpError } from "../http.js";
@@ -52,6 +52,11 @@ export interface ManagerOptions {
   maxRetainedEnded?: number;
   /** Sessions one technician may create per minute (default 10). */
   sessionCreatesPerMinute?: number;
+  /**
+   * Extra capabilities for senior technicians, beyond the v2 role table (default none). The standalone service uses
+   * ["control"] only in tests and development: in production `control` belongs to Talio's right/commands (design D10).
+   */
+  seniorExtraCaps?: Capability[];
 }
 
 const LIVE = new Set(["waiting_for_endpoint", "waiting_for_consent", "connected"]);
@@ -64,12 +69,16 @@ const OP_TABLE = {
   "file.push": { cap: "files_push", ok: "file_push_authorized", denied: "file_push_denied" },
   "file.pull": { cap: "files_pull", ok: "file_pull_authorized", denied: "file_pull_denied" },
   chat: { cap: "chat", ok: "chat_message", denied: "chat_message" },
+  "screen.view": { cap: "view", ok: "screen_view_authorized", denied: "screen_view_denied" },
+  "input.control": { cap: "control", ok: "control_authorized", denied: "control_denied" },
 } as const satisfies Record<string, { cap: Capability; ok: AuditEventType; denied: AuditEventType }>;
 
 const FINISHED_EVENT: Partial<Record<keyof typeof OP_TABLE, AuditEventType>> = {
   "shell.exec": "shell_command_finished",
   "file.push": "file_push_finished",
   "file.pull": "file_pull_finished",
+  "screen.view": "screen_view_finished",
+  "input.control": "control_finished",
 };
 
 export function jwkThumbprint(jwk: JsonWebKeyLike): string {
@@ -105,11 +114,21 @@ export class SessionManager {
   private readonly retentionMs: number;
   private sweepTimer: NodeJS.Timeout | undefined;
 
+  private readonly seniorExtra: Capability[];
+
+  /** Adds the configured extra capabilities for a senior technician to a ceiling (the table in roles.ts is unchanged). */
+  private withExtra(ceiling: Capability[], roles: readonly string[], allowed?: readonly Capability[]): Capability[] {
+    if (this.seniorExtra.length === 0 || !roles.includes("senior_technician")) return ceiling;
+    const add = this.seniorExtra.filter((c) => !allowed || allowed.includes(c));
+    return uniq([...ceiling, ...add]);
+  }
+
   constructor(
     private readonly ctx: Ctx,
     private readonly store: SessionStore,
     opts: ManagerOptions = {},
   ) {
+    this.seniorExtra = opts.seniorExtraCaps ?? [];
     this.maxLive = opts.maxLiveSessions ?? LIMITS.maxLiveSessions;
     this.endpointGraceMs = opts.endpointGraceMs ?? LIMITS.endpointReconnectGraceSeconds * 1000;
     this.retentionMs = opts.endedRetentionMs ?? 24 * 3600_000;
@@ -216,7 +235,7 @@ export class SessionManager {
 
   // ------------------------------------------------------------ create/list
   async create(user: Technician, requested: Capability[]): Promise<{ session: Session; code: string }> {
-    const ceiling = roleCaps(user.roles);
+    const ceiling = this.withExtra(roleCaps(user.roles), user.roles);
     const want = uniq(requested);
     if (want.length === 0 || want.some((c) => !ceiling.includes(c))) {
       throw new HttpError(403, "forbidden", "Requested capabilities exceed your role");
@@ -347,6 +366,7 @@ export class SessionManager {
     const clean: EndpointInfo = {
       kind: endpoint.kind,
       platform: endpoint.platform,
+      ...(endpoint.protocol ? { protocol: endpoint.protocol } : {}),
       ...(endpoint.hostname ? { hostname: sanitizeForDisplay(endpoint.hostname, LIMITS.shortTextChars) } : {}),
       ...(endpoint.osUser ? { osUser: sanitizeForDisplay(endpoint.osUser, LIMITS.shortTextChars) } : {}),
       ...(endpoint.agentVersion ? { agentVersion: sanitizeForDisplay(endpoint.agentVersion, 64) } : {}),
@@ -524,7 +544,7 @@ export class SessionManager {
     const want = uniq(add);
     if (want.some((c) => !p.ceiling.includes(c))) throw new HttpError(403, "forbidden", "Requested capabilities exceed your ceiling");
     const kind = rec.session.endpoint?.kind;
-    if (kind && want.some((c) => !ENDPOINT_CAPABILITIES[kind].includes(c))) {
+    if (kind && want.some((c) => !endpointCaps(rec.session.endpoint).includes(c))) {
       throw new HttpError(403, "forbidden", "This endpoint cannot provide that capability");
     }
     const fresh = want.filter((c) => !p.consent.includes(c));
@@ -703,7 +723,7 @@ export class SessionManager {
     const changes: Array<{ p: Participant; before: Capability[]; clipped: boolean }> = [];
     for (const p of live) {
       const before = [...p.consent];
-      p.ceiling = ceilings.get(p.id) ?? [];
+      p.ceiling = this.withExtra(ceilings.get(p.id) ?? [], p.technician.roles, p.id === rec.session.ownerParticipantId ? undefined : rec.inviteCaps.get(p.id));
       const clipped = clipConsent(p.consent, p.ceiling);
       if (clipped.length !== p.consent.length) {
         p.consent = clipped;
@@ -881,7 +901,7 @@ export class SessionManager {
       id: randomUUID(),
       technician: clone(user),
       isOwner: false,
-      ceiling: ceilingFor(user.roles, false, owner.technician.roles, ir.inv.caps),
+      ceiling: this.withExtra(ceilingFor(user.roles, false, owner.technician.roles, ir.inv.caps), user.roles, ir.inv.caps),
       consent: [],
       state: "pending_employee",
       sasConfirmed: false,
@@ -960,6 +980,9 @@ export class SessionManager {
       case "chat":
         Object.assign(baseDetail, { direction: msg.summary.direction, length: msg.summary.length });
         break;
+      case "screen.view":
+        Object.assign(baseDetail, { display: msg.summary.display });
+        break;
       default:
         break;
     }
@@ -986,10 +1009,10 @@ export class SessionManager {
     if (rec.session.status !== "connected") return deny("session_ended");
     if (!p || p.state !== "active") return deny("not_authorized_by_server");
     const kind = rec.session.endpoint?.kind;
-    if (!kind || !ENDPOINT_CAPABILITIES[kind].includes(entry.cap)) return deny("not_authorized_by_server");
+    if (!kind || !endpointCaps(rec.session.endpoint).includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.ceiling.includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.consent.includes(entry.cap)) return deny("not_granted");
-    if (sasGatedFor(kind, 2).includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
+    if (sasGatedFor(kind, rec.session.endpoint?.protocol ?? 2).includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
     if (msg.op === "sysinfo.get" && !this.sysinfoLimiter.take(`${sessionId}:${msg.participantId}`)) return deny("rate_limited");
     if (rec.ops.has(msg.opId)) return deny("bad_request");
     if (rec.ops.size >= MAX_OPS_PER_SESSION) {
@@ -1046,6 +1069,11 @@ export class SessionManager {
           stderrBytes: d.stderrBytes ?? null,
           truncated: d.truncated ?? false,
         });
+      } else if (op.op === "screen.view") {
+        // No keys, positions or pixels: only how long, how many frames and who ended it.
+        Object.assign(detail, { durationMs: d.durationMs ?? null, frames: d.frames ?? null, stoppedBy: d.stoppedBy ?? null });
+      } else if (op.op === "input.control") {
+        Object.assign(detail, { durationMs: d.durationMs ?? null });
       } else if (op.op === "file.push") {
         Object.assign(detail, { name: String(op.summary.name ?? ""), savedAs: d.savedAs ?? null, sha256: d.sha256 ?? null, bytes: d.bytes ?? null });
       } else {

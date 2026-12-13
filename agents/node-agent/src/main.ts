@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConfigError, chooseConfigFile, loadAgentConfig } from "./config.js";
+import { ConfigError, chooseConfigFile, loadAgentConfig, resolveHelperPath } from "./config.js";
 import { LocalLog, defaultLogDir } from "./locallog.js";
 import { privilegeProblem } from "./privilege.js";
 import { AgentSession } from "./session.js";
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   // Windows launcher. Only the Talio transport uses it; the file can never change a setting.
   const userDir = userDataDir({ home });
   const ticket = config.transport === "talio" ? new TicketStore({ resourcesDir: bundleResourcesDir(bundledConfig), userDir, ...(pendingNameFromEnv() ? { pendingName: pendingNameFromEnv()! } : {}), note: (what) => log.append({ type: "join_ticket_note", detail: { what } }) }) : undefined;
-  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, extraForbiddenDirs: [...new Set([dirname(file), dirname(bundledConfig), userDir])], ...(ticket ? { ticket } : {}) });
+  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, helperPath: resolveHelperPath(config, file), extraForbiddenDirs: [...new Set([dirname(file), dirname(bundledConfig), userDir])], ...(ticket ? { ticket } : {}) });
 
   // Ctrl+C, closing the window (SIGHUP) and `end` all take the same path.
   let signalled = false;

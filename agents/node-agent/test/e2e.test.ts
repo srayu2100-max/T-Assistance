@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIMITS, formatSas, parseSystemInfo } from "@t-assistance/protocol";
@@ -106,6 +107,31 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     }
     await until(() => ofType(rig!, "file_push_finished").length === 8, 4000, "8 push audits");
   }, 60_000);
+
+  it("(L3) several 3 MiB pushes and pulls in parallel all match their hashes", async () => {
+    rig = await startRig();
+    const dest = join(rig.home, "Downloads", "T-Assistance");
+    const files = Array.from({ length: 4 }, () => new Uint8Array(randomBytes(3 * 1024 * 1024)));
+    // concurrency is limited by the agent; whatever it admits must be byte exact, and nothing may corrupt silently
+    const results = await Promise.allSettled(files.map((f, i) => rig!.client.push(`par-${i}.bin`, f)));
+    let ok = 0;
+    results.forEach((r, i) => {
+      if (r.status !== "fulfilled") return;
+      ok++;
+      expect(sha(readFileSync(join(dest, r.value.savedAs)))).toBe(sha(files[i]!));
+    });
+    expect(ok).toBeGreaterThanOrEqual(1);
+    for (const r of results) if (r.status === "rejected") expect((r.reason as AgentError).code).not.toBe("hash_mismatch");
+    // sequential rounds, then pulls
+    for (let i = 0; i < 4; i++) {
+      const f = new Uint8Array(randomBytes(3 * 1024 * 1024));
+      const r = await rig.client.push(`seq3-${i}.bin`, f);
+      expect(sha(readFileSync(join(dest, r.savedAs)))).toBe(sha(f));
+    }
+    const pulls = await Promise.allSettled([0, 1, 2].map((i) => rig!.client.pull(join(dest, `seq3-${i}.bin`))));
+    for (const [i, r] of pulls.entries()) if (r.status === "fulfilled") expect(sha(r.value.data)).toBe(sha(readFileSync(join(dest, `seq3-${i}.bin`))));
+    else expect((r.reason as AgentError).code).not.toBe("hash_mismatch");
+  }, 120_000);
 
   it("push with an unsafe name or too-large size is refused", async () => {
     rig = await startRig({ config: { maxFileBytes: 1000 } });
@@ -378,6 +404,18 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(ofType(rig, "consent_granted")[0]?.detail?.granted).not.toContain("shell");
   });
 
+});
+
+describe("agent end to end: Windows without a working helper (design D3, fail closed)", () => {
+  it("a failed ta-helper self-check removes shell from hello.shells, the prompt and the effective caps; shell.exec answers helper_unavailable", async () => {
+    rig = await startRig({ agent: { platform: "win32", helperPath: join(tmpdir(), "no-such-dir", "ta-helper.exe") } });
+    expect(rig.client.hello?.shells).toEqual([]);
+    expect(rig.ui.prompts[0]?.requested).not.toContain("shell");
+    expect(rig.client.effective).not.toContain("shell");
+    expect(rig.ui.noticeText()).toMatch(/helper did not start/);
+    expect((await rejects(rig.client.exec("cmd", "echo x").done)).code).toBe("helper_unavailable");
+    await until(() => readFileSync(join(rig!.logDir, "agent-log.jsonl"), "utf8").includes("helper_selfcheck_failed"), 3000, "local log");
+  });
 });
 
 describe("agent end to end: declined and bad codes", () => {

@@ -13,6 +13,13 @@ export const ENDPOINT_CAPABILITIES: Record<EndpointKind, readonly Capability[]> 
   agent: ["chat", "sysinfo", "shell", "files_push", "files_pull"],
 };
 
+/** An agent that speaks protocol 3 can also show the screen and take input; older agents never see these. */
+export function endpointCaps(ep: { kind: EndpointKind; protocol?: number } | undefined): readonly Capability[] {
+  if (!ep) return [];
+  if (ep.kind === "agent" && (ep.protocol ?? 2) >= 3) return [...ENDPOINT_CAPABILITIES.agent, "view", "control"];
+  return ENDPOINT_CAPABILITIES[ep.kind];
+}
+
 export function intersect(...lists: ReadonlyArray<readonly Capability[]>): Capability[] {
   return ALL_CAPABILITIES.filter((c) => lists.every((l) => l.includes(c)));
 }

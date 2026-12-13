@@ -2,7 +2,7 @@ import type { Capability, Invitation, Session } from "@t-assistance/protocol";
 
 export interface OpRecord {
   participantId: string;
-  op: "sysinfo.get" | "shell.exec" | "file.push" | "file.pull" | "chat";
+  op: "sysinfo.get" | "shell.exec" | "file.push" | "file.pull" | "chat" | "screen.view" | "input.control";
   summary: Record<string, string | number | boolean | null>;
   finished: boolean;
 }

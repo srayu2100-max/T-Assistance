@@ -1,12 +1,17 @@
 import { LIMITS, computeSas, extractFingerprint, type IceCandidateInit } from "@t-assistance/protocol";
 import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
 import type { DtlsIdentity } from "./dtls.js";
+import type { ScreenSink } from "./ops/screen.js";
 
 export interface PeerHandlers {
   onIce(participantId: string, candidate: IceCandidateInit): void;
   onCtlOpen(peer: Peer): void;
   onCtlMessage(peer: Peer, data: unknown): void;
   onFileChannel(peer: Peer, channel: RTCDataChannel): void;
+  /** The console opened its `screen` channel (it creates it after `screen.started`). */
+  onScreenChannel(peer: Peer, sink: ScreenSink): void;
+  /** The console's `input` channel; text messages only. */
+  onInputChannel(peer: Peer, channel: RTCDataChannel): void;
   onClosed(peer: Peer): void;
 }
 
@@ -20,6 +25,8 @@ export class Peer {
   private pc?: RTCPeerConnection;
   private ctl?: RTCDataChannel;
   private fileChannels = 0;
+  private screen?: RTCDataChannel;
+  private input?: RTCDataChannel;
   private closed = false;
   private remoteReady?: Promise<void>;
   remoteFingerprint: string | null = null;
@@ -94,6 +101,34 @@ export class Peer {
       else ch.onopen = () => this.handlers.onCtlOpen(this);
       return;
     }
+    // At most one `screen` and one `input` channel per participant (design 3.4).
+    if (ch.label === "screen") {
+      if (this.screen) return ch.close();
+      this.screen = ch;
+      ch.binaryType = "arraybuffer";
+      ch.bufferedAmountLowThreshold = LIMITS.screenBufferLowWater;
+      ch.onclose = () => {
+        if (this.screen === ch) this.screen = undefined;
+      };
+      const sink: ScreenSink = {
+        isOpen: () => !this.closed && ch.readyState === "open",
+        bufferedAmount: () => ch.bufferedAmount,
+        send: (d) => ch.send(d as unknown as ArrayBuffer),
+      };
+      if (ch.readyState === "open") this.handlers.onScreenChannel(this, sink);
+      else ch.onopen = () => this.handlers.onScreenChannel(this, sink);
+      return;
+    }
+    if (ch.label === "input") {
+      if (this.input) return ch.close();
+      this.input = ch;
+      ch.binaryType = "arraybuffer";
+      ch.onclose = () => {
+        if (this.input === ch) this.input = undefined;
+      };
+      this.handlers.onInputChannel(this, ch);
+      return;
+    }
     if (ch.label.startsWith("file:") && this.fileChannels < LIMITS.transfersPerAgent * 2) {
       this.fileChannels++;
       ch.binaryType = "arraybuffer";
@@ -111,6 +146,13 @@ export class Peer {
       return;
     }
     ch.close();
+  }
+
+  /** The screen channel's sink, for the screen service. */
+  screenSink(): ScreenSink | undefined {
+    const ch = this.screen;
+    if (!ch) return undefined;
+    return { isOpen: () => !this.closed && ch.readyState === "open", bufferedAmount: () => ch.bufferedAmount, send: (d) => ch.send(d as unknown as ArrayBuffer) };
   }
 
   sendCtl(text: string): boolean {

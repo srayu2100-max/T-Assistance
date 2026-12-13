@@ -32,6 +32,9 @@ import type { LocalLog } from "./locallog.js";
 import type { JoinTicketSource } from "./ticket.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
 import { ShellRunner } from "./ops/shell.js";
+import { ScreenService } from "./ops/screen.js";
+import { HelperClient, type SpawnFn } from "./helper.js";
+import { existsSync } from "node:fs";
 import { Peer } from "./peer.js";
 import { AGENT_CAPABILITIES, AgentPolicy } from "./policy.js";
 import { RequestHandler } from "./requests.js";
@@ -63,6 +66,14 @@ export interface AgentSessionOptions {
   hostname?: string;
   osUser?: string;
   shell?: ShellRunner;
+  /** Absolute path of ta-helper (see resolveHelperPath): Windows shell jobs, and screen and control on Windows and macOS. */
+  helperPath?: string;
+  /** Tests run a fake helper in place of the binary. */
+  helperSpawn?: SpawnFn;
+  helperEnv?: NodeJS.ProcessEnv;
+  /** Test knobs for the screen service. */
+  bannerConfirmTimeoutMs?: number;
+  helperRestarts?: number;
   collect?: () => Promise<SystemInfo>;
   /** Overrides the commit/offer round limits (tests); defaults come from LIMITS. */
   sasRoundLimits?: Partial<SasRoundLimits>;
@@ -120,6 +131,7 @@ function verified(t: VerifiedTechnician): VerifiedTechnician {
 export class AgentSession {
   readonly policy: AgentPolicy;
   readonly requests: RequestHandler;
+  readonly screen: ScreenService;
   private readonly shell: ShellRunner;
   private readonly platform: NodeJS.Platform;
   private readonly signalLossMs: number;
@@ -154,7 +166,7 @@ export class AgentSession {
     this.platform = o.platform ?? process.platform;
     this.policy = new AgentPolicy(o.config.requireSas);
     this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
-    this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform });
+    this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform, helperPath: o.helperPath });
     this.transport = o.transport ?? (o.config.transport === "talio"
       ? new TalioTransport(o.config, () => this.privateKey)
       : new WsTransport(o.config, async (nonce) => {
@@ -165,7 +177,24 @@ export class AgentSession {
     this.signalLossMs = o.signalLossMs ?? LIMITS.agentSignalLossSeconds * 1000;
     this.reconnectDelayMs = o.reconnectDelayMs ?? 1000;
     this.opTimeoutMs = o.opAuthorizeTimeoutMs ?? LIMITS.opAuthorizeTimeoutMs;
+    this.screen = new ScreenService({
+      log: o.log,
+      policy: this.policy,
+      ui: o.ui,
+      platform: this.platform,
+      allowSynthetic: o.config.dev,
+      makeHelper: (handlers) =>
+        new HelperClient({ helperPath: o.helperPath ?? "", spawn: o.helperSpawn, env: o.helperEnv, maxRestarts: o.helperRestarts, ...handlers }),
+      opAuthorize: (m) => this.opAuthorize(m),
+      opResult: (id, outcome, detail) => this.opResult(id, outcome, detail),
+      nameOf: (pid) => this.known.get(pid)?.name ?? "A technician",
+      sendCtl: (pid, ev) => this.peers.get(pid)?.sendCtl(JSON.stringify(ev)) ?? false,
+      sink: (pid) => this.peers.get(pid)?.screenSink(),
+      revokeLocal: (caps, reason) => this.revokeLocal(caps, reason),
+      bannerConfirmTimeoutMs: o.bannerConfirmTimeoutMs,
+    });
     this.requests = new RequestHandler({
+      screen: this.screen,
       config: o.config,
       home: o.home,
       log: o.log,
@@ -195,6 +224,7 @@ export class AgentSession {
     const ui = this.o.ui;
     ui.onCommand((c) => this.onUserCommand(c));
     ui.showStart();
+    await this.checkHelper();
     try {
       // 1. The download's own ticket: join by the one-time link, no typing (D-W6). A code passed in by the caller always wins.
       const joinedByLink = code === undefined && this.o.config.transport === "talio" && this.o.ticket ? await this.joinWithTicket(this.o.ticket) : false;
@@ -223,6 +253,38 @@ export class AgentSession {
     return this.result;
   }
 
+  /**
+   * Windows: `ta-helper job --selftest` must pass, or `shell` is refused for the whole session (design D3, fail closed:
+   * there is no unjobbed fallback). Other systems have nothing to check.
+   */
+  private async checkHelper(): Promise<void> {
+    this.checkScreen();
+    const r = await this.shell.selfCheck();
+    if (r.ok) {
+      this.policy.setUnavailable([]);
+      return;
+    }
+    this.policy.setUnavailable(["shell"]);
+    this.o.log.append({ type: "helper_selfcheck_failed", outcome: "failure", detail: { reason: r.reason } });
+    this.o.ui.notify({ kind: "warning", text: "Running commands is switched off on this computer because the T-Assistance helper did not start. Tell IT." });
+  }
+
+  /**
+   * Screen view and remote control need the helper. Windows and macOS use the installed binary; Linux only in a
+   * development run (the helper is then the synthetic one). Without it the two capabilities are not offered at all.
+   */
+  private checkScreen(): void {
+    const path = this.o.helperPath;
+    const osOk = this.platform === "win32" || this.platform === "darwin" || (this.platform === "linux" && this.o.config.dev);
+    const present = !!path && (!!this.o.helperSpawn || existsSync(path));
+    if (osOk && present) {
+      this.policy.setUnavailable([], "screen");
+      return;
+    }
+    this.policy.setUnavailable(["view", "control"], "screen");
+    this.o.log.append({ type: "screen_unavailable", outcome: "failure", detail: { reason: !osOk ? "unsupported system" : "ta-helper not found" } });
+  }
+
   // ==================================================================== join
   private async makeEndpoint(): Promise<{ endpoint: EndpointInfo; deviceKey: { kty: string; crv: string; x: string; y: string } }> {
     const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
@@ -231,6 +293,7 @@ export class AgentSession {
     const endpoint: EndpointInfo = {
       kind: "agent",
       platform: this.platform === "win32" ? "windows" : this.platform === "darwin" ? "macos" : "linux",
+      protocol: 3,
       hostname: sanitizeForLog(this.o.hostname ?? osHostname(), LIMITS.shortTextChars),
       osUser: sanitizeForLog(this.o.osUser ?? safeUser(), LIMITS.shortTextChars),
       agentVersion: AGENT_VERSION,
@@ -515,7 +578,7 @@ export class AgentSession {
     const known = this.known.get(pid);
     if (!known) return;
     this.asking.add(pid);
-    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c));
+    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c) && !this.policy.isUnavailable(c));
     void this.enqueueUi(async () => {
       try {
         if (this.ended) return;
@@ -610,6 +673,14 @@ export class AgentSession {
         onCtlOpen: (pr) => this.onCtlOpen(pr),
         onCtlMessage: (pr, data) => {
           if (this.peers.get(pr.participantId) === pr) this.requests.handle(pr.participantId, data);
+        },
+        onScreenChannel: (pr, _sink) => {
+          if (this.peers.get(pr.participantId) === pr) this.screen.onScreenChannelOpen(pr.participantId);
+        },
+        onInputChannel: (pr, ch) => {
+          ch.onmessage = (e) => {
+            if (this.peers.get(pr.participantId) === pr) this.screen.onInput(pr.participantId, e.data);
+          };
         },
         onFileChannel: (pr, ch) => {
           if (this.peers.get(pr.participantId) === pr) this.requests.onFileChannel(pr.participantId, ch);
@@ -709,6 +780,7 @@ export class AgentSession {
         effective: caps.effective,
         sasConfirmed: caps.sasConfirmed,
         maxFileBytes: this.o.config.maxFileBytes,
+        features: [...(this.policy.isUnavailable("view") ? [] : (["screen"] as const)), ...(this.policy.isUnavailable("control") ? [] : (["control"] as const))],
       }),
     );
     this.lastCaps.set(pid, JSON.stringify([caps.effective, caps.sasConfirmed]));
@@ -779,6 +851,28 @@ export class AgentSession {
     }
     this.banner();
     return targets.length;
+  }
+
+  /**
+   * The employee pressed a button on the banner (design 5.3, checklist 30): the policy changes first and synchronously,
+   * the decision is written to the local log, and only then do the stream stop and the server and technicians hear.
+   */
+  async revokeLocal(caps: Capability[], reason: string): Promise<void> {
+    const targets = this.policy.participants().filter((pid) => caps.some((c) => this.policy.consentOf(pid).includes(c)));
+    const removed = new Map<string, Capability[]>();
+    for (const pid of targets) {
+      const r = this.policy.revoke(pid, caps);
+      removed.set(pid, r);
+      this.o.log.append({ type: "consent_revoked_local", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { capabilities: r, remaining: this.policy.consentOf(pid), reason } });
+    }
+    for (const pid of targets) {
+      await this.requests.abortFor(pid, removed.get(pid));
+      this.refreshPeers();
+      this.sendSignal({ type: "consent", participantId: pid, granted: this.policy.consentOf(pid), askEachCommand: this.policy.askEach(pid) });
+      this.o.log.append({ type: "consent_revoked", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { capability: (removed.get(pid) ?? []).join(","), remaining: this.policy.consentOf(pid) } });
+    }
+    if (targets.length) this.o.ui.notify({ kind: "info", text: "Screen sharing and remote control were stopped." });
+    this.banner();
   }
 
   // ==================================================================== end

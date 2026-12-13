@@ -404,6 +404,7 @@ export interface OpResult {
     errorCode?: ErrorCode;
     /** Protocol 3 */
     frames?: number;
+    stoppedBy?: "technician" | "employee" | "revoked" | "permission" | "helper" | "secure_desktop" | "error" | "session_end";
     entries?: number;
     backup?: string;
   };

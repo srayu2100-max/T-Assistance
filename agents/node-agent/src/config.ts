@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { LIMITS } from "@t-assistance/protocol";
 
 export class ConfigError extends Error {
@@ -27,6 +27,11 @@ export interface AgentConfig {
   maxFileBytes: number;
   /** Absolute directory for received files; null = ~/Downloads/T-Assistance. */
   downloadDir: string | null;
+  /**
+   * Absolute path of `ta-helper` (design D1). Read only from this file, never from PATH or the environment.
+   * null = `ta-helper(.exe)` next to agent.config.json, where IT installs it.
+   */
+  helperPath: string | null;
 }
 
 export interface LoadConfigOptions {
@@ -89,7 +94,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     }
   }
   if (typeof file !== "object" || file === null || Array.isArray(file)) throw new ConfigError("agent.config.json must be an object");
-  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir", "transport", "tenant"]);
+  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir", "transport", "tenant", "helperPath"]);
   for (const k of Object.keys(file)) if (!known.has(k)) throw new ConfigError(`unknown setting "${k}" in agent.config.json`);
 
   let serverUrl = typeof file.serverUrl === "string" ? file.serverUrl : "";
@@ -118,6 +123,13 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     if (!(dir === home || dir.startsWith(home + sep)) || dir === home) throw new ConfigError("downloadDir must be inside the user's home directory");
     downloadDir = dir;
   }
+  let helperPath: string | null = null;
+  if (file.helperPath !== undefined && file.helperPath !== null) {
+    if (typeof file.helperPath !== "string" || file.helperPath.includes("\0") || !(isAbsolute(file.helperPath) || win32.isAbsolute(file.helperPath))) {
+      throw new ConfigError("helperPath must be an absolute path or null");
+    }
+    helperPath = file.helperPath;
+  }
   const transport = file.transport === undefined || file.transport === "ws" ? "ws" : file.transport === "talio" ? "talio" : null;
   if (!transport) throw new ConfigError('transport must be "ws" or "talio"');
   let tenant: string | undefined;
@@ -127,12 +139,19 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
       tenant = file.tenant;
     }
   } else if (file.tenant !== undefined) throw new ConfigError("tenant is only used with transport talio");
-  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir };
+  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir, helperPath };
 }
 
 /** ws(s):// URL of the signaling endpoint. */
 export function signalUrl(serverUrl: string): string {
   return serverUrl.replace(/^http/, "ws") + "/signal";
+}
+
+/** Where the helper is: the configured absolute path, else next to agent.config.json. */
+export function resolveHelperPath(config: Pick<AgentConfig, "helperPath">, configFile: string, platform: NodeJS.Platform = process.platform): string {
+  if (config.helperPath) return config.helperPath;
+  const dir = platform === "win32" ? win32.dirname(configFile) : dirname(configFile);
+  return (platform === "win32" ? win32.join : join)(dir, platform === "win32" ? "ta-helper.exe" : "ta-helper");
 }
 
 export function defaultDownloadDir(home: string): string {
