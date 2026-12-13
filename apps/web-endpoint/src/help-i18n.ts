@@ -5,7 +5,7 @@ export const LANG_LABEL: Record<Lang, string> = { en: "EN", th: "ไทย", lo:
 
 export type Key =
   | "mark" | "title" | "intro" | "label" | "continue" | "note" | "footer" | "checking" | "checkingLink" | "nine" | "badCode" | "badLink" | "tooMany" | "usedUp" | "offline"
-  | "yourTech" | "techLine" | "isThis" | "download" | "forMac" | "winInstead" | "forWin" | "macInstead" | "step1" | "step2Mac" | "step2Win" | "step3" | "until" | "otherCode"
+  | "yourTech" | "techLine" | "isThis" | "download" | "forMac" | "winInstead" | "forWin" | "macInstead" | "step1" | "step2Mac" | "step2Win" | "keepHint" | "step3" | "until" | "otherCode"
   | "phonePage" | "phoneMail" | "dlMac" | "dlWin" | "share" | "noJs";
 
 export const STRINGS: Record<Lang, Record<Key, string>> = {
@@ -36,6 +36,7 @@ export const STRINGS: Record<Lang, Record<Key, string>> = {
     step1: "Open the downloaded file. It connects by itself.",
     step2Mac: "First time on a Mac: System Settings › Privacy & Security › Open Anyway.",
     step2Win: "First time on Windows: More info › Run anyway.",
+    keepHint: "If your browser warns about the file, choose Keep.",
     step3: "When your technician starts, allow the access they ask for.",
     until: "Link valid until {time} ({zone}). You can end the session at any time.",
     otherCode: "Use a different code",
@@ -73,6 +74,7 @@ export const STRINGS: Record<Lang, Record<Key, string>> = {
     step1: "เปิดไฟล์ที่ดาวน์โหลด แอปจะเชื่อมต่อเอง",
     step2Mac: "ครั้งแรกบน Mac: System Settings › Privacy & Security › Open Anyway",
     step2Win: "ครั้งแรกบน Windows: More info › Run anyway",
+    keepHint: "ถ้าเบราว์เซอร์แจ้งเตือนเกี่ยวกับไฟล์ ให้เลือก Keep",
     step3: "เมื่อช่างเทคนิคเริ่ม ให้อนุญาตสิทธิ์ที่เขาขอ",
     until: "ลิงก์ใช้ได้ถึง {time} ({zone}) คุณจบการช่วยเหลือได้ทุกเมื่อ",
     otherCode: "ใช้รหัสอื่น",
@@ -110,6 +112,7 @@ export const STRINGS: Record<Lang, Record<Key, string>> = {
     step1: "ເປີດໄຟລ໌ທີ່ດາວໂຫຼດ. ແອັບຈະເຊື່ອມຕໍ່ເອງ",
     step2Mac: "ຄັ້ງທຳອິດໃນ Mac: System Settings › Privacy & Security › Open Anyway",
     step2Win: "ຄັ້ງທຳອິດໃນ Windows: More info › Run anyway",
+    keepHint: "ຖ້າບຣາວເຊີແຈ້ງເຕືອນກ່ຽວກັບໄຟລ໌ ໃຫ້ເລືອກ Keep",
     step3: "ເມື່ອຊ່າງເທັກນິກເລີ່ມ, ໃຫ້ອະນຸຍາດສິດທີ່ເຂົາຂໍ",
     until: "ລິ້ງໃຊ້ໄດ້ເຖິງ {time} ({zone}). ທ່ານຢຸດການຊ່ວຍເຫຼືອໄດ້ທຸກເວລາ",
     otherCode: "ໃຊ້ລະຫັດອື່ນ",

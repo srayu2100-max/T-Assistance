@@ -3,7 +3,7 @@ import type { Capability } from "@t-assistance/protocol";
 import "./style.css";
 import { JoinFailure, WebEndpoint, type ApprovalRequest } from "./endpoint.js";
 import { promptText } from "./model.js";
-import { detectOs, foundFromLookup, foundFromStatus, groupInput, helpLookup, linkStatus, prefillFromSearch, type Found, type Os } from "./help-lookup.js";
+import { detectOs, foundFromLookup, foundFromStatus, groupInput, helpLookup, linkStatus, prefillFromSearch, warnsOnDownload, type Found, type Os } from "./help-lookup.js";
 import { STRINGS, pickLang, type Key, type Lang } from "./help-i18n.js";
 import { codeStep, el, foundCard, header, problemCard, waitingCard, type Mode } from "./help-view.js";
 
@@ -197,7 +197,7 @@ function render(): void {
     if (had) focusCode = () => { c.code.focus(); const n = st.code.length; c.code.setSelectionRange(n, n); };
   } else if (st.step === "waiting") card = waitingCard(t.checkingLink);
   else if (st.step === "problem") card = problemCard(t[st.problem ?? "badLink"]);
-  else if (st.step === "found" && st.found) card = foundCard(t, st.found, st.os, st.mode === "link" ? "link" : "code", st.mode === "code" ? { onShare: () => void shareInBrowser() } : {});
+  else if (st.step === "found" && st.found) card = foundCard(t, st.found, st.os, st.mode === "link" ? "link" : "code", { keepHint: warnsOnDownload(navigator.userAgent), ...(st.mode === "code" ? { onShare: () => void shareInBrowser() } : {}) });
   shell.replaceChildren(header(t, hooks), ...(card ? [card] : []), status);
   paintMsg();
   focusCode?.();

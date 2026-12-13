@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { STRINGS } from "../src/help-i18n.js";
 import { codeStep, fitLogo, foundCard, formatUntil, header, initials, problemCard } from "../src/help-view.js";
-import type { Found } from "../src/help-lookup.js";
+import { warnsOnDownload, type Found } from "../src/help-lookup.js";
 
 const L = "k7Qx".padEnd(43, "A");
 const REF = "3-" + "A".repeat(22);
@@ -95,6 +95,17 @@ describe("foundCard (screens 2 and 4)", () => {
     expect(text(c.querySelector("#dlSmall")!)).toBe("For Mac (Apple and Intel) · Windows instead");
     expect(text(c.querySelector("#steps")!)).toContain("Open Anyway");
     expect(text(c.querySelector("#steps")!)).not.toContain("Run anyway");
+  });
+  it("the Keep hint: one line under the button, only on Windows and only when the page asks for it (Chrome or Edge)", () => {
+    const w = foundCard(en, f, "win", "link", { keepHint: true });
+    expect(text(w.querySelector("#keepHint")!)).toBe("If your browser warns about the file, choose Keep.");
+    expect(w.querySelector("#dl")!.children[1]!.id).toBe("keepHint");
+    expect(foundCard(en, f, "win", "link").querySelector("#keepHint")).toBeNull();
+    expect(foundCard(en, f, "mac", "link", { keepHint: true }).querySelector("#keepHint")).toBeNull();
+    expect(foundCard(en, f, "phone", "link", { keepHint: true }).querySelector("#keepHint")).toBeNull();
+    expect(warnsOnDownload("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36 Edg/120.0")).toBe(true);
+    expect(warnsOnDownload("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0")).toBe(false);
+    expect(warnsOnDownload("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 OPR/105.0")).toBe(false);
   });
   it("win: the reverse, 'For Windows · Mac instead'", () => {
     const c = foundCard(en, f, "win", "link");

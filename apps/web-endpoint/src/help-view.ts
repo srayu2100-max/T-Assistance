@@ -83,7 +83,7 @@ export function problemCard(text: string): HTMLElement { return el("div", { clas
 /** The "checking" card shown while the link is looked up. */
 export function waitingCard(text: string): HTMLElement { return el("div", { class: "card", id: "waiting" }, el("p", { class: "lead", role: "status", textContent: text })); }
 
-export interface FoundHooks { onShare?: () => void }
+export interface FoundHooks { onShare?: () => void; /** Windows in Chrome or Edge: those browsers may warn about the downloaded file, so one line says to choose Keep. */ keepHint?: boolean }
 /**
  * Screens 2 and 4: the hotel's logo band and company name, the technician box, ONE download button (Mac or Windows; none on a phone),
  * the three steps and the "link valid until" line. With no logo there is only the company name. `mode` decides the phone note and
@@ -120,7 +120,9 @@ export function foundCard(t: Dict, f: Found, os: Os, mode: Mode, hooks: FoundHoo
     const main = el("a", { class: "btn primary block", id: "dlMain", href: downloadPath(f.link, os), textContent: t.download });
     main.setAttribute("data-os", os);
     const alt = el("a", { id: "dlOther", href: downloadPath(f.link, other), textContent: os === "mac" ? t.winInstead : t.macInstead });
-    dl.append(main, el("p", { class: "small", id: "dlSmall" }, (os === "mac" ? t.forMac : t.forWin) + " · ", alt));
+    dl.append(main);
+    if (hooks.keepHint && os === "win") dl.append(el("p", { class: "small", id: "keepHint", textContent: t.keepHint }));
+    dl.append(el("p", { class: "small", id: "dlSmall" }, (os === "mac" ? t.forMac : t.forWin) + " · ", alt));
   } else {
     dl.append(el("p", { class: "phone-note", id: "phoneNote", role: "note", textContent: mode === "link" ? t.phoneMail : t.phonePage }));
     if (os === "other") dl.append(el("p", { class: "small" }, el("a", { id: "dlMac", href: downloadPath(f.link, "mac"), textContent: t.dlMac }), " · ", el("a", { id: "dlWin", href: downloadPath(f.link, "win"), textContent: t.dlWin })));
