@@ -11,6 +11,9 @@ on:
   push:
     tags: ["v*-console"]
   workflow_dispatch:
+  # Pull requests that change the app build both installers (no release): download them from the run's artifacts to test.
+  pull_request:
+    paths: ["apps/tech-desktop/**", ".github/workflows/release-console.yml"]
 
 permissions:
   contents: write
