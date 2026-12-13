@@ -288,6 +288,11 @@ export interface HelperClientOptions extends HelperHandlers {
   maxRestarts?: number;
   /** After stdin closes, how long to wait for the helper to exit before killing it. */
   stopGraceMs?: number;
+  /**
+   * Service mode: how to start `desk` inside the signed-in person's session (`ta-helper runas-user -- ta-helper desk`, or `launchctl asuser <uid> ta-helper desk`).
+   * Asked at every start; null = nobody to start it for. `file` must be absolute.
+   */
+  command?: () => { file: string; args: string[] } | null;
 }
 
 export type HelperState = "idle" | "starting" | "ready" | "failed" | "stopped";
@@ -416,7 +421,10 @@ export class HelperClient {
       let settled = false;
       let child: ChildProcess;
       try {
-        child = this.spawnFn(this.o.helperPath, ["desk"], {
+        const cmd = this.o.command ? this.o.command() : { file: this.o.helperPath, args: ["desk"] };
+        if (!cmd) throw new Error("nobody is signed in to start it for");
+        assertAbsoluteHelperPath(cmd.file);
+        child = this.spawnFn(cmd.file, cmd.args, {
           stdio: ["pipe", "pipe", "ignore"],
           env: childEnv(this.o.env ?? process.env),
           windowsHide: true,

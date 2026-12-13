@@ -13,6 +13,8 @@ export interface ParticipantDecision {
   /** null = reject this technician. */
   granted: Capability[] | null;
   askEachCommand: boolean;
+  /** Service mode: why the computer refuses a Jump (sent as `device.session-refuse`). Without it a rejection means the person declined. */
+  refusal?: "declined_by_employee" | "policy_denied" | "local_cap";
 }
 
 export interface BannerState {

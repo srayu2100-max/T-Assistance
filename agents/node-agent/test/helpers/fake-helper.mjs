@@ -24,6 +24,8 @@
 // that many bytes, to fill the data channel.
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createPrivateKey, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isKeyAccessUnit, splitAccessUnits } from "./annexb.mjs";
 
@@ -45,7 +47,38 @@ function frame(kind, payload) {
 const json = (v) => frame(1, Buffer.from(JSON.stringify(v)));
 const out = (buf) => process.stdout.write(buf);
 
-if (process.argv[2] === "job") {
+// Service-mode subcommands (design D4/D5): `devkey init|sign|delete` keeps a P-256 key in FAKE_HELPER_KEYFILE; `presence` prints FAKE_HELPER_PRESENCE_FILE
+// (a JSON object; default: tester signed in, unlocked, idle 5 s). `consent.ask` is answered by FAKE_HELPER_CONSENT (grant | decline | silent, default grant),
+// `sas.ask` with the digits in FAKE_HELPER_SAS_FILE once it exists. Every ask is logged as "ask <json>".
+if (process.argv[2] === "devkey") {
+  const f = process.env.FAKE_HELPER_KEYFILE;
+  const sub = process.argv[3];
+  log(`devkey ${sub}`);
+  const readAll = () => new Promise((r) => { const c = []; process.stdin.on("data", (d) => c.push(d)); process.stdin.on("end", () => r(Buffer.concat(c))); });
+  if (sub === "init") {
+    if (!existsSync(f)) {
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      writeFileSync(f, JSON.stringify(privateKey.export({ format: "jwk" })), { mode: 0o600 });
+    }
+    const j = JSON.parse(readFileSync(f, "utf8"));
+    process.stdout.write(JSON.stringify({ jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } }) + "\n");
+  } else if (sub === "sign") {
+    readAll().then((data) => {
+      if (!existsSync(f)) { process.stdout.write(JSON.stringify({ error: "no key" }) + "\n"); process.exit(1); }
+      const key = createPrivateKey({ key: JSON.parse(readFileSync(f, "utf8")), format: "jwk" });
+      const sig = cryptoSign("sha256", data, { key, dsaEncoding: "ieee-p1363" });
+      process.stdout.write(JSON.stringify({ sig: sig.toString("base64url") }) + "\n");
+    });
+  } else if (sub === "delete") {
+    rmSync(f, { force: true });
+    process.stdout.write(JSON.stringify({ ok: true }) + "\n");
+  } else process.exit(2);
+} else if (process.argv[2] === "presence") {
+  log("presence");
+  const f = process.env.FAKE_HELPER_PRESENCE_FILE;
+  const v = f && existsSync(f) ? readFileSync(f, "utf8") : JSON.stringify({ consoleUser: "tester", uid: 1000, gid: 1000, home: "/home/tester", locked: false, idleS: 5 });
+  process.stdout.write(v.trim() + "\n");
+} else if (process.argv[2] === "job") {
   const sub = process.argv[3];
   log(`job ${process.argv.slice(3).join(" ")}`);
   const st = process.env.FAKE_HELPER_SELFTEST ?? "ok";
@@ -132,6 +165,21 @@ if (process.argv[2] === "job") {
       out(json({ t: "permission", kind: "screen_recording", state: st }));
       out(json({ t: "permission", kind: "accessibility", state: st }));
     } else if (msg.t === "permission.request") out(json({ t: "permission", kind: msg.kind, state: "asking" }));
+    else if (msg.t === "consent.ask") {
+      log(`ask ${JSON.stringify(msg)}`);
+      const how = process.env.FAKE_HELPER_CONSENT ?? "grant";
+      if (how === "grant") setTimeout(() => out(json({ t: "consent.result", granted: msg.caps })), 20);
+      else if (how === "decline") setTimeout(() => out(json({ t: "consent.result", granted: null })), 20);
+    } else if (msg.t === "sas.ask") {
+      log(`ask ${JSON.stringify(msg)}`);
+      const f = process.env.FAKE_HELPER_SAS_FILE;
+      const t = setInterval(() => {
+        if (f && existsSync(f)) {
+          clearInterval(t);
+          out(json({ t: "sas.typed", digits: readFileSync(f, "utf8").trim() }));
+        }
+      }, 20);
+    } else if (msg.t === "tray.enable") log("tray.enable");
     else out(json({ t: "presence", present: true, locked: false, idleS: 1, user: "tester" }));
   }
   let bannerUp = false;

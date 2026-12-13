@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, chooseConfigFile, loadAgentConfig, resolveHelperPath } from "./config.js";
 import { LocalLog, defaultLogDir } from "./locallog.js";
-import { privilegeProblem } from "./privilege.js";
+import { privilegeProblem, serviceProblem } from "./privilege.js";
+import { runService } from "./service/main.js";
 import { AgentSession } from "./session.js";
 import { bundleResourcesDir, pendingNameFromEnv, TicketStore, userDataDir } from "./ticket.js";
 import { TerminalUi } from "./ui/terminal.js";
@@ -15,6 +16,13 @@ function fatal(msg: string): never {
 }
 
 async function main(): Promise<void> {
+  // Service mode (design D4): the installer's service host starts `agent service`; nothing else may.
+  if (process.argv[2] === "service") {
+    const sp = serviceProblem();
+    if (sp) fatal(sp);
+    await runService(process.argv.slice(3));
+    return;
+  }
   // 1. Never run with elevated rights (design 6.4 item 21).
   const problem = privilegeProblem();
   if (problem) fatal(problem);

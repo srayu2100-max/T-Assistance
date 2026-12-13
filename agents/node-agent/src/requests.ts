@@ -19,9 +19,10 @@ import type { AgentConfig } from "./config.js";
 import type { LocalLog } from "./locallog.js";
 import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, vetRequestedPath, type PullPrepared } from "./ops/files.js";
 import type { ScreenService } from "./ops/screen.js";
-import type { ShellRunner } from "./ops/shell.js";
+import type { ExecContext, ShellRunner } from "./ops/shell.js";
 import type { Peer } from "./peer.js";
 import type { AgentPolicy } from "./policy.js";
+import type { RunAs } from "./service/runas.js";
 import type { EmployeeUi } from "./ui/types.js";
 
 type AgentCap = Capability;
@@ -43,6 +44,10 @@ export interface RequestHost {
   opResult(opId: string, outcome: OpResult["outcome"], detail?: OpResult["detail"]): void;
   nameOf(participantId: string): string;
   peerOf(participantId: string): Peer | undefined;
+  /** Service mode only: who an operation runs as (the signed-in person, or SYSTEM/root for `elevated`) and whose home folder files may touch. */
+  runas?: RunAs;
+  /** Service mode only: the console sent `device_verified` (design 4.5 step 3). */
+  onDeviceVerified?(participantId: string): void;
 }
 
 interface PushState {
@@ -109,6 +114,11 @@ export class RequestHandler {
 
   constructor(private readonly h: RequestHost) {}
 
+  /** Attended: the agent's own user's home. Service mode: the home folder of whoever is signed in (files stay inside it), or nothing when nobody is. */
+  private async homeDir(): Promise<string | undefined> {
+    return this.h.runas ? this.h.runas.userHome() : this.h.home;
+  }
+
   // ---------------------------------------------------------------- plumbing
   private send(pid: string, ev: CtlEvent): boolean {
     return this.h.peerOf(pid)?.sendCtl(JSON.stringify(ev)) ?? false;
@@ -151,7 +161,11 @@ export class RequestHandler {
       case "sysinfo.get":
         return this.sysinfo(pid, req.id);
       case "shell.exec":
-        return this.shellExec(pid, req.id, req.shell, req.command, req.timeoutMs);
+        return this.shellExec(pid, req.id, req.shell, req.command, req.timeoutMs, req.elevated === true);
+      case "device_verified":
+        if (this.h.onDeviceVerified) this.h.onDeviceVerified(pid);
+        else this.error(pid, "bad_request", {}, "This computer does not use a device key check");
+        return;
       case "shell.cancel":
         this.h.shell.cancel(pid, req.id);
         return;
@@ -209,9 +223,14 @@ export class RequestHandler {
   }
 
   // -------------------------------------------------------------------- shell
-  private async shellExec(pid: string, id: string, shell: ShellKind, command: string, timeoutMs?: number): Promise<void> {
+  private async shellExec(pid: string, id: string, shell: ShellKind, command: string, timeoutMs?: number, elevated = false): Promise<void> {
     const g = this.gate(pid, "shell");
     if (!g.ok) return this.denied(pid, "shell", g.code, { id });
+    // Running as administrator is a capability of its own, never implied by `shell` (design D4); attended agents never have it.
+    if (elevated) {
+      const ge = this.gate(pid, "elevated");
+      if (!ge.ok) return this.denied(pid, "shell", ge.code, { id }, { elevated: true });
+    }
     const bytes = Buffer.byteLength(command, "utf8");
     if (bytes > LIMITS.commandBytes) return this.denied(pid, "shell", "too_large", { id });
     const redacted = redactCommand(command);
@@ -232,17 +251,29 @@ export class RequestHandler {
       if (!g1.ok) return this.denied(pid, "shell", g1.code, { id });
     }
 
-    const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "shell", op: "shell.exec", summary });
+    const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "shell", op: "shell.exec", summary, ...(elevated ? { elevated: true } : {}) });
     if (!auth.ok) return this.denied(pid, "shell", auth.code, { id }, { commandSha256: summary.commandSha256 });
     const g2 = this.gate(pid, "shell");
-    if (!g2.ok) {
-      this.h.opResult(opId, "failed", { errorCode: g2.code });
-      return this.denied(pid, "shell", g2.code, { id });
+    const g2e = elevated ? this.gate(pid, "elevated") : g2;
+    if (!g2.ok || !g2e.ok) {
+      const bad = !g2.ok ? g2 : g2e;
+      this.h.opResult(opId, "failed", { errorCode: bad.ok ? "internal" : bad.code });
+      return this.denied(pid, "shell", bad.ok ? "internal" : bad.code, { id });
+    }
+    // Service mode: the command runs as the signed-in person unless `elevated` was asked for AND is effective (checked above, twice).
+    let exec: ExecContext | undefined;
+    if (this.h.runas) {
+      const r = await this.h.runas.resolve(elevated);
+      if (!r.ok) {
+        this.h.opResult(opId, "failed", { errorCode: r.code });
+        return this.error(pid, r.code, { id }, r.code === "nobody_present" ? "Nobody is signed in on this computer, so a command can only run as administrator" : undefined);
+      }
+      exec = r.exec;
     }
 
     this.note(`${name} runs a command (${shell}): ${command}`);
     const started = this.h.shell.start(
-      { participantId: pid, id, shell, command, timeoutMs },
+      { participantId: pid, id, shell, command, timeoutMs, ...(exec ? { exec } : {}) },
       {
         onStarted: () => {
           this.send(pid, { t: "shell.started", id });
@@ -353,7 +384,9 @@ export class RequestHandler {
     try {
       const nameCheck = validateFileName(req.name);
       if (!nameCheck.ok) return fail("unsafe_path");
-      const dest = await prepareDestination(this.h.home, this.h.config.downloadDir);
+      const home = await this.homeDir();
+      if (!home) return fail("nobody_present");
+      const dest = await prepareDestination(home, this.h.config.downloadDir);
       const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "files_push", op: "file.push", summary: { op: "file.push", name: nameCheck.name, size: req.size, sha256: req.sha256 } });
       if (!auth.ok) return fail(auth.code);
       authorised = true;
@@ -490,7 +523,9 @@ export class RequestHandler {
     // 3. Only now resolve, vet and hash the file.
     let prepared: PullPrepared;
     try {
-      prepared = await preparePull(candidate, { home: this.h.home, maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
+      const home = await this.homeDir();
+      if (!home) return generic("nobody_signed_in");
+      prepared = await preparePull(candidate, { home, maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
     } catch (err) {
       return generic(err instanceof FileError ? err.code : "internal");
     }

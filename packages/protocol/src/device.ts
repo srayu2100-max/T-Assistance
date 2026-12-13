@@ -137,6 +137,8 @@ export const EnrolFileSchema = so({
   tenant: tenantKey,
   url: z.string().url().max(300),
   expiresAt: z.string().max(40),
+  /** The project's public (anon) API key, which the device needs for the Realtime doorbell (design D5). It is public by design, never a secret; optional so a key baked into agent.config.json also works. */
+  anonKey: z.string().min(20).max(2048).regex(/^[A-Za-z0-9._-]+$/).optional(),
   policy: DevicePolicySchema.extend({ connection: z.enum(["always", "standby"]), removeOfflineDays: z.union([z.literal(90), z.null()]) }).strict(),
 });
 export type EnrolFile = z.infer<typeof EnrolFileSchema>;
@@ -190,4 +192,21 @@ export async function deviceKeyThumbprint(key: z.infer<typeof DeviceKeySchema>):
   const canonical = `{"crv":"${k.crv}","kty":"${k.kty}","x":"${k.x}","y":"${k.y}"}`;
   const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return bytesToBase64Url(new Uint8Array(digest));
+}
+
+/**
+ * Console side of design 4.5: does `deviceSig` verify against the asset's key (from `assets.get`) for exactly this session, participant and commitment?
+ * `deviceSig` is the 64 byte IEEE P1363 ECDSA signature, base64url. Pure; never throws.
+ */
+export async function verifyDeviceCommit(key: z.infer<typeof DeviceKeySchema>, sessionId: string, participantId: string, commitment: string, deviceSig: string): Promise<boolean> {
+  try {
+    const k = DeviceKeySchema.parse(key);
+    if (!/^[A-Za-z0-9_-]{86}$/.test(deviceSig)) return false;
+    const pub = await globalThis.crypto.subtle.importKey("jwk", { kty: k.kty, crv: k.crv, x: k.x, y: k.y, ext: true }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const raw = Uint8Array.from(atob(deviceSig.replace(/-/g, "+").replace(/_/g, "/") + "=="), (c) => c.charCodeAt(0));
+    if (raw.length !== 64) return false;
+    return await globalThis.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, raw, new TextEncoder().encode(deviceCommitMessage(sessionId, participantId, commitment)));
+  } catch {
+    return false;
+  }
 }
