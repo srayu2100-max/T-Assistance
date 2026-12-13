@@ -2,7 +2,7 @@ import { createHash, createPublicKey, randomUUID } from "node:crypto";
 import {
   ALL_CAPABILITIES,
   LIMITS,
-  SAS_GATED,
+  sasGatedFor,
   redactCommand,
   sanitizeForDisplay,
   type AuditActor,
@@ -930,7 +930,11 @@ export class SessionManager {
   /** The agent asks before it acts. Answered only after the audit record is durable. */
   async authorizeOp(sessionId: string, msg: OpAuthorize): Promise<{ ok: boolean; reason?: ErrorCode }> {
     const rec = this.rec(sessionId);
-    const entry = OP_TABLE[msg.op];
+    // The standalone service is attended and protocol 2 only: it has no rows for the protocol 3 operations
+    // (screen, files_manage, registry, elevated). Talio's server implements those from OP_CAPABILITY.
+    if (!Object.hasOwn(OP_TABLE, msg.op) || msg.elevated === true) return { ok: false, reason: "not_implemented" };
+    const opName = msg.op as keyof typeof OP_TABLE;
+    const entry = OP_TABLE[opName];
     const p = rec?.session.participants.find((x) => x.id === msg.participantId);
     const actor: AuditActor = p ? techActor(p.technician, p.id) : { kind: "system" };
     const baseDetail: Record<string, string | number | boolean | null | string[]> = {
@@ -985,7 +989,7 @@ export class SessionManager {
     if (!kind || !ENDPOINT_CAPABILITIES[kind].includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.ceiling.includes(entry.cap)) return deny("not_authorized_by_server");
     if (!p.consent.includes(entry.cap)) return deny("not_granted");
-    if (SAS_GATED.includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
+    if (sasGatedFor(kind, 2).includes(entry.cap) && !p.sasConfirmed) return deny("sas_required");
     if (msg.op === "sysinfo.get" && !this.sysinfoLimiter.take(`${sessionId}:${msg.participantId}`)) return deny("rate_limited");
     if (rec.ops.has(msg.opId)) return deny("bad_request");
     if (rec.ops.size >= MAX_OPS_PER_SESSION) {
@@ -1008,7 +1012,7 @@ export class SessionManager {
     }
     rec.ops.set(msg.opId, {
       participantId: msg.participantId,
-      op: msg.op,
+      op: opName,
       summary: Object.fromEntries(
         Object.entries(baseDetail).filter(([k]) => ["path", "name", "size", "sha256"].includes(k)),
       ) as Record<string, string | number | boolean | null>,

@@ -136,7 +136,7 @@ const cts: Case[] = [
       summary: { op: "shell.exec", shell: "sh", commandRedacted: "ls", commandSha256: sha, commandLength: 2 },
     },
     invalid: [
-      ["capability view", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "view", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: 1 } }],
+      ["capability elevated", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "elevated", op: "chat", summary: { op: "chat", direction: "to_endpoint", length: 1 } }],
       ["bad hash", { type: "op_authorize", opId: "o1", participantId: "p1", capability: "shell", op: "shell.exec", summary: { op: "shell.exec", shell: "sh", commandRedacted: "ls", commandSha256: "zz", commandLength: 2 } }],
     ],
   },
@@ -219,7 +219,7 @@ describe("other schemas", () => {
   it("REST bodies", () => {
     expect(CreateSessionBodySchema.safeParse({ requested: ["view"] }).success).toBe(true);
     expect(CreateSessionBodySchema.safeParse({ requested: [] }).success).toBe(false);
-    const jk = { kty: "EC", crv: "P-256", x: "a", y: "b" };
+    const jk = { kty: "EC", crv: "P-256", x: "a".repeat(43), y: "b".repeat(43) };
     const join = { code: "123456789", endpoint: { kind: "agent", platform: "linux" }, deviceKey: jk };
     expect(JoinBodySchema.safeParse(join).success).toBe(true);
     expect(JoinBodySchema.safeParse({ ...join, deviceKey: { ...jk, d: "private" } }).success).toBe(false);

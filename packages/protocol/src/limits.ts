@@ -99,6 +99,55 @@ export const LIMITS = {
   transfersPerAgent: 2,
   transfersPerParticipantPerDirection: 1,
   collisionSuffixMax: 99,
+
+  // ---- protocol 3 (design 3.3) ----
+  // screen
+  screenMaxFps: 30,
+  screenDefaultFps: 15,
+  screenMaxWidth: 3840,
+  screenDefaultWidth: 1920,
+  /** A frame is split into chunks of at most this many payload bytes. */
+  screenChunkBytes: 60 * 1024,
+  screenBufferHighWater: 2 * 1024 * 1024,
+  screenBufferLowWater: 512 * 1024,
+  screenKeyframeIntervalS: 5,
+  screenMaxFrameBytes: 4 * 1024 * 1024,
+  // input
+  inputEventsPerSecond: 250,
+  inputBurst: 500,
+  inputTextChars: 64,
+  // helper
+  helperStartTimeoutMs: 10_000,
+  helperRestartsPerSession: 3,
+  bannerConfirmTimeoutMs: 3_000,
+  // Count limits below bound a WHOLE listing; one message is bounded by bytes (packJsonParts in paging.ts).
+  // file manager
+  fsListMaxEntries: 5_000,
+  fsListPartEntries: 500,
+  fsOpsPerMinute: 60,
+  // system information
+  sysinfoSectionMaxRows: 5_000,
+  sysinfoPartRows: 500,
+  sysinfoSectionMinIntervalS: 2,
+  sysinfoCollectorTimeoutMs: 30_000,
+  eventMessageChars: 300,
+  // registry
+  regPathChars: 1024,
+  regDataChars: 16_384,
+  regListMaxKeys: 2_000,
+  regListMaxValues: 1_000,
+  regWritesPerMinute: 30,
+  regImportMaxBytes: 1024 * 1024,
+  regImportMaxChanges: 2_000,
+  regBackupDays: 90,
+  // unattended and devices
+  unattendedAskTimeoutS: 60,
+  presenceIdleMinutes: 10,
+  deviceHeartbeatMinutes: 15,
+  deviceOnlineGraceMinutes: 16,
+  enrolmentMaxDays: 7,
+  helpRequestChars: 500,
+  queueItemTtlHours: 8,
 } as const;
 
 export const SAS_DOMAIN = "tassist-sas-v1\n";
