@@ -29,6 +29,9 @@ semver = "1"
 url = "2"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 
+[dev-dependencies]
+sha2 = "0.10"
+
 [profile.release]
 opt-level = "s"
 lto = true

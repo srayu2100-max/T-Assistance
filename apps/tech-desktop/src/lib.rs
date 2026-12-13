@@ -1,15 +1,16 @@
 //! T-Assistance Console for Windows and macOS (design v2-complete.md D14, M10).
 //!
-//! A small shell around Talio's IT Support console: the main window loads `https://<talio>/?app=tassist`, where Talio
-//! shows only the Console (queue, computers, session key) after the person signs in with their Talio account and
-//! two-step. Each live session opens in a window of its own. The page gets no Tauri IPC at all (capabilities/ grants
-//! nothing, and `withGlobalTauri` is off), so it is exactly as powerful as in a browser. The app adds no server surface.
+//! A program of its own (owner, 13 Dec 2026: "the Console need to be like this, not login to the Talio web app"). The
+//! window shows the Console's screens built into the app (dist/index.html: Talio's own build, vendored by
+//! scripts/vendor-console.mjs, with its SOURCE.json): its own sign-in window (Talio user name, password and two-step),
+//! then Home with the queues and the computers, and live sessions in tabs. It never loads the Talio website; the page
+//! talks to Talio's servers (Supabase and its functions) with fetch, exactly as Talio's pages do. The page gets no Tauri
+//! IPC at all (capabilities/ grants nothing, and `withGlobalTauri` is off). The app adds no server surface.
 
 pub mod policy;
 pub mod update;
 
-use policy::{classify, is_session_window, marker_script, start_url, Nav, SUPABASE_ORIGIN, TALIO_ORIGIN};
-use std::sync::atomic::{AtomicU32, Ordering};
+use policy::{classify, marker_script, Nav, TALIO_ORIGIN};
 use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, WebviewUrl, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -17,7 +18,6 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-static NEXT_WINDOW: AtomicU32 = AtomicU32::new(1);
 
 fn os_name() -> &'static str {
     if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" }
@@ -28,31 +28,23 @@ fn open_outside(app: &AppHandle, u: &Url) {
     let _ = app.opener().open_url(u.as_str(), None::<&str>);
 }
 
-/// A Console window: the same lock, the same marker and the same handling of links in every window.
-fn console_window(app: &AppHandle, label: &str, url: Url, title: &str, size: (f64, f64)) -> tauri::Result<tauri::WebviewWindow<Wry>> {
+/// The Console window: its own page only, the marker, and links handed to the browser.
+fn console_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow<Wry>> {
     let nav_app = app.clone();
     let new_app = app.clone();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title(title)
-        .inner_size(size.0, size.1)
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("T-Assistance Console")
+        .inner_size(1440.0, 900.0)
         .min_inner_size(960.0, 600.0)
-        .initialization_script(marker_script(TALIO_ORIGIN, VERSION, os_name()))
-        .on_navigation(move |u| match classify(u, TALIO_ORIGIN, SUPABASE_ORIGIN) {
+        .initialization_script(marker_script(VERSION, os_name()))
+        .on_navigation(move |u| match classify(u) {
             Nav::Allow => true,
             Nav::External => { open_outside(&nav_app, u); false }
             Nav::Block => false,
         })
+        // window.open: never a second web window; a web link goes to the browser.
         .on_new_window(move |u, _features| {
-            if is_session_window(&u, TALIO_ORIGIN) {
-                // Opened from the window's own handler: build it a moment later, off this callback.
-                let app = new_app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let n = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
-                    let _ = console_window(&app, &format!("session-{n}"), u, "T-Assistance session", (1360.0, 880.0));
-                });
-            } else if classify(&u, TALIO_ORIGIN, SUPABASE_ORIGIN) == Nav::External {
-                open_outside(&new_app, &u);
-            }
+            if classify(&u) == Nav::External { open_outside(&new_app, &u); }
             NewWindowResponse::Deny
         })
         .build()
@@ -82,7 +74,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            console_window(&handle, "main", start_url(TALIO_ORIGIN), "T-Assistance Console", (1440.0, 900.0))?;
+            console_window(&handle)?;
             // Update check: now, then every 24 hours.
             std::thread::spawn(move || loop {
                 check_for_update(handle.clone());
@@ -116,5 +108,20 @@ mod tests {
         assert_eq!(conf["app"]["withGlobalTauri"], serde_json::Value::Bool(false));
         assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "13.3");
         assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    /// The Console's screens in dist/ are the Talio build that SOURCE.json names (scripts/vendor-console.mjs), unchanged.
+    #[test]
+    fn the_console_screens_are_the_recorded_talio_build() {
+        use sha2::{Digest, Sha256};
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/dist");
+        let html = std::fs::read(format!("{dir}/index.html")).unwrap();
+        let src: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/SOURCE.json")).unwrap()).unwrap();
+        let sum: String = Sha256::digest(&html).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(src["sha256"].as_str().unwrap(), sum, "dist/index.html was changed by hand: run scripts/vendor-console.mjs");
+        assert_eq!(src["bytes"].as_u64().unwrap() as usize, html.len());
+        assert_eq!(src["from"], "srayu2100-max/Talio-Enterprise-Suite");
+        let text = String::from_utf8_lossy(&html);
+        assert!(text.contains("tassist-console"), "the copied build has no Console");
     }
 }
