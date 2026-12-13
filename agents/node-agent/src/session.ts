@@ -61,6 +61,8 @@ export interface AgentSessionOptions {
   hostname?: string;
   osUser?: string;
   shell?: ShellRunner;
+  /** Windows: absolute path of ta-helper.exe (see resolveHelperPath); used to build the default ShellRunner. */
+  helperPath?: string;
   collect?: () => Promise<SystemInfo>;
   /** Overrides the commit/offer round limits (tests); defaults come from LIMITS. */
   sasRoundLimits?: Partial<SasRoundLimits>;
@@ -142,7 +144,7 @@ export class AgentSession {
     this.platform = o.platform ?? process.platform;
     this.policy = new AgentPolicy(o.config.requireSas);
     this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
-    this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform });
+    this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform, helperPath: o.helperPath });
     this.transport = o.transport ?? (o.config.transport === "talio"
       ? new TalioTransport(o.config, () => this.privateKey)
       : new WsTransport(o.config, async (nonce) => {
@@ -183,6 +185,7 @@ export class AgentSession {
     const ui = this.o.ui;
     ui.onCommand((c) => this.onUserCommand(c));
     ui.showStart();
+    await this.checkHelper();
     try {
       for (let attempt = 1; ; attempt++) {
         try {
@@ -202,6 +205,21 @@ export class AgentSession {
       await this.end("error", msg);
     }
     return this.result;
+  }
+
+  /**
+   * Windows: `ta-helper job --selftest` must pass, or `shell` is refused for the whole session (design D3, fail closed:
+   * there is no unjobbed fallback). Other systems have nothing to check.
+   */
+  private async checkHelper(): Promise<void> {
+    const r = await this.shell.selfCheck();
+    if (r.ok) {
+      this.policy.setUnavailable([]);
+      return;
+    }
+    this.policy.setUnavailable(["shell"]);
+    this.o.log.append({ type: "helper_selfcheck_failed", outcome: "failure", detail: { reason: r.reason } });
+    this.o.ui.notify({ kind: "warning", text: "Running commands is switched off on this computer because the T-Assistance helper did not start. Tell IT." });
   }
 
   // ==================================================================== join
@@ -440,7 +458,7 @@ export class AgentSession {
     const known = this.known.get(pid);
     if (!known) return;
     this.asking.add(pid);
-    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c));
+    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c) && !this.policy.isUnavailable(c));
     void this.enqueueUi(async () => {
       try {
         if (this.ended) return;

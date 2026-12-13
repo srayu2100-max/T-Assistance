@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIMITS, formatSas, parseSystemInfo } from "@t-assistance/protocol";
@@ -378,6 +379,18 @@ describe("agent end to end (service, agent and AgentClient over loopback WebRTC)
     expect(ofType(rig, "consent_granted")[0]?.detail?.granted).not.toContain("shell");
   });
 
+});
+
+describe("agent end to end: Windows without a working helper (design D3, fail closed)", () => {
+  it("a failed ta-helper self-check removes shell from hello.shells, the prompt and the effective caps; shell.exec answers helper_unavailable", async () => {
+    rig = await startRig({ agent: { platform: "win32", helperPath: join(tmpdir(), "no-such-dir", "ta-helper.exe") } });
+    expect(rig.client.hello?.shells).toEqual([]);
+    expect(rig.ui.prompts[0]?.requested).not.toContain("shell");
+    expect(rig.client.effective).not.toContain("shell");
+    expect(rig.ui.noticeText()).toMatch(/helper did not start/);
+    expect((await rejects(rig.client.exec("cmd", "echo x").done)).code).toBe("helper_unavailable");
+    await until(() => readFileSync(join(rig!.logDir, "agent-log.jsonl"), "utf8").includes("helper_selfcheck_failed"), 3000, "local log");
+  });
 });
 
 describe("agent end to end: declined and bad codes", () => {

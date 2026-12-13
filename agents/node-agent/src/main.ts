@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConfigError, chooseConfigFile, loadAgentConfig } from "./config.js";
+import { ConfigError, chooseConfigFile, loadAgentConfig, resolveHelperPath } from "./config.js";
 import { LocalLog, defaultLogDir } from "./locallog.js";
 import { privilegeProblem } from "./privilege.js";
 import { AgentSession } from "./session.js";
@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   const log = new LocalLog(defaultLogDir({ home }));
   const ui = new TerminalUi();
   if (config.dev) ui.notify({ kind: "warning", text: "DEVELOPMENT MODE: this agent only talks to a server on this computer. Employees must not run it like this." });
-  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, extraForbiddenDirs: [dirname(file)] });
+  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, helperPath: resolveHelperPath(config, file), extraForbiddenDirs: [dirname(file)] });
 
   // Ctrl+C, closing the window (SIGHUP) and `end` all take the same path.
   let signalled = false;

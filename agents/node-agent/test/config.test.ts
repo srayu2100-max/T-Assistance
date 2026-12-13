@@ -2,9 +2,27 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ConfigError, chooseConfigFile, isDevMode, loadAgentConfig, signalUrl } from "../src/config.js";
+import { ConfigError, chooseConfigFile, isDevMode, loadAgentConfig, resolveHelperPath, signalUrl } from "../src/config.js";
 
 const load = (file: unknown, env: Record<string, string | undefined> = {}) => loadAgentConfig({ fileContents: file, env, home: "/home/u" });
+
+describe("helperPath (design D1)", () => {
+  it("defaults to null, accepts only an absolute path, and is never read from the environment", () => {
+    expect(load({ serverUrl: "https://a.example.com" }).helperPath).toBeNull();
+    expect(load({ serverUrl: "https://a.example.com", helperPath: "C:\\Program Files\\T-Assistance\\ta-helper.exe" }).helperPath).toMatch(/ta-helper\.exe$/);
+    expect(load({ serverUrl: "https://a.example.com", helperPath: "/opt/t-assistance/ta-helper" }).helperPath).toBe("/opt/t-assistance/ta-helper");
+    for (const bad of ["ta-helper.exe", "./ta-helper", "..\\ta-helper.exe", 5, ""]) {
+      expect(() => load({ serverUrl: "https://a.example.com", helperPath: bad })).toThrow(ConfigError);
+    }
+    const env = { TASSIST_HELPER_PATH: "/tmp/evil" };
+    expect(load({ serverUrl: "https://a.example.com" }, env).helperPath).toBeNull();
+  });
+  it("resolves next to agent.config.json when not configured", () => {
+    expect(resolveHelperPath({ helperPath: null }, "C:\\Program Files\\T-Assistance\\agent.config.json", "win32")).toBe("C:\\Program Files\\T-Assistance\\ta-helper.exe");
+    expect(resolveHelperPath({ helperPath: null }, "/opt/ta/agent.config.json", "linux")).toBe("/opt/ta/ta-helper");
+    expect(resolveHelperPath({ helperPath: "D:\\x\\ta-helper.exe" }, "C:\\a\\agent.config.json", "win32")).toBe("D:\\x\\ta-helper.exe");
+  });
+});
 
 describe("loadAgentConfig", () => {
   it("accepts https and defaults requireSas to true", () => {
