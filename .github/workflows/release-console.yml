@@ -1,0 +1,90 @@
+# Builds the unsigned T-Assistance Console (the technician app, design v2-complete.md D14 / M10) for Windows and macOS and
+# publishes it as a GitHub release when a tag like v1.0.0-console is pushed (or by hand from the Actions tab).
+#   Windows: an .exe installer (NSIS, for one person or for all users) and an .msi for IT to push. WebView2 comes with
+#            Windows 11; on Windows 10 the installer downloads it if it is missing.
+#   macOS:   one universal .dmg (Apple chip and Intel), macOS 13.3 or newer.
+# Unsigned (free): the first start needs Windows "More info, Run anyway" or macOS "System Settings, Privacy & Security,
+# Open Anyway". The update check reads console-latest.json from the fixed release "console-latest" (src/update.rs).
+name: Release console app
+
+on:
+  push:
+    tags: ["v*-console"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+            out: target/release/bundle
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+            out: target/universal-apple-darwin/release/bundle
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/tech-desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rust targets (macOS universal)
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Tests
+        run: cargo test --locked
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.3"
+        run: npx -y @tauri-apps/cli@2 build ${{ matrix.args }}
+      - name: Collect (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p ../../dist-console
+          cp ${{ matrix.out }}/nsis/*.exe "../../dist-console/T-Assistance-Console-Setup-windows-x64.exe"
+          cp ${{ matrix.out }}/msi/*.msi "../../dist-console/T-Assistance-Console-windows-x64.msi"
+      - name: Collect (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ../../dist-console
+          cp ${{ matrix.out }}/dmg/*.dmg "../../dist-console/T-Assistance-Console-mac-universal.dmg"
+          lipo -archs "${{ matrix.out }}/macos/T-Assistance Console.app/Contents/MacOS/t-assistance-console" | grep -q "x86_64 arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ runner.os }}
+          path: dist-console/*
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-console
+          merge-multiple: true
+      - name: Publish the release and the update file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"; VERSION="${VERSION%-console}"
+          CONF_VERSION=$(node -p "require('./apps/tech-desktop/tauri.conf.json').version")
+          test "$VERSION" = "$CONF_VERSION" || { echo "tag $VERSION does not match tauri.conf.json $CONF_VERSION"; exit 1; }
+          (cd dist-console && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist-console/* \
+            --title "T-Assistance Console $VERSION (unsigned)" \
+            --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
+          PAGE="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          node -e 'process.stdout.write(JSON.stringify({version:process.argv[1],notes:"",page:process.argv[2]}))' "$VERSION" "$PAGE" > console-latest.json
+          gh release view console-latest >/dev/null 2>&1 || gh release create console-latest --prerelease --title "Console update check" --notes "Read by the T-Assistance Console update check. Do not delete."
+          gh release upload console-latest console-latest.json --clobber
