@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "none",
+  "description": "The Console windows show Talio's web page, which gets no Tauri commands at all (design D14). Links, windows and the update prompt are handled on the Rust side.",
+  "windows": ["*"],
+  "permissions": []
+}

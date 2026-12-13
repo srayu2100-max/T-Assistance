@@ -1,0 +1,37 @@
+[package]
+name = "tech-desktop"
+version = "1.0.0"
+description = "T-Assistance Console: the technician app for Windows and macOS (design v2-complete.md D14, M10)"
+edition = "2021"
+publish = false
+
+# Its own workspace: this crate is built by the Tauri CLI, not with the agents.
+[workspace]
+
+[lib]
+name = "tech_desktop_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "t-assistance-console"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+url = "2"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

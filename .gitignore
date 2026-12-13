@@ -15,3 +15,8 @@ data/
 
 # Built agent packages (scripts/package-agent.mjs)
 dist-packages/
+
+# T-Assistance Console (Tauri)
+apps/tech-desktop/target/
+apps/tech-desktop/gen/
+!apps/tech-desktop/dist/
