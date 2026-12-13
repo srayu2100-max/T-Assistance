@@ -16,6 +16,17 @@ import { LIMITS } from "./limits.js";
 export const INVITE_HOST = "talioenterprisesuite.cloud";
 /** The one link in the code e-mail: the short help page. The code is typed there; it is never part of an address. */
 export const HELP_URL = `https://${INVITE_HOST}/help`;
+/** The "Valid for" choices of the Help code created dialog, in minutes (design help-redesign.md M2). The code never lives longer than 15 minutes. */
+export const CODE_VALID_MINUTES = [5, 10, 15] as const;
+/**
+ * The copyable link that carries the code (owner decision, design D-H9): `https://<INVITE_HOST>/help?c=<9 digits>`. It is copied, never mailed. The page
+ * fills its box from it, removes `?c=` from the address at once and never submits by itself. Throws unless `code` is exactly nine digits.
+ */
+export function helpCodeUrl(code: string): string {
+  if (!/^\d{9}$/.test(code)) throw new InviteTextError("code must be 9 digits");
+  return `${HELP_URL}?c=${code}`;
+}
+
 /** @deprecated No text lists download links any more (one "Download support app" button). Kept for the Downloads page only. */
 export const INVITE_DOWNLOADS = {
   windows: `https://${INVITE_HOST}/download/agent-windows`,
