@@ -90,7 +90,8 @@ export interface FoundHooks { onShare?: () => void }
  * whether the browser-share fallback is offered (it needs the code, so code mode only).
  */
 export function foundCard(t: Dict, f: Found, os: Os, mode: Mode, hooks: FoundHooks = {}): HTMLElement {
-  const card = el("div", { class: "card", id: "found" });
+  const card = el("div", { class: "card found", id: "found" });
+  const body = el("div", { class: "body" });
   const band = el("div", { class: "band", id: "band" });
   if (f.logo) {
     const fit = fitLogo(f.logo.w, f.logo.h);
@@ -101,7 +102,7 @@ export function foundCard(t: Dict, f: Found, os: Os, mode: Mode, hooks: FoundHoo
     band.append(img);
   }
   band.append(el("div", { class: "company", id: "company", textContent: f.company }));
-  card.append(band);
+  card.append(band, body);
 
   const avatar = el("div", { class: "avatar", id: "avatar", textContent: initials(f.technicianName) });
   avatar.setAttribute("aria-hidden", "true");
@@ -111,7 +112,7 @@ export function foundCard(t: Dict, f: Found, os: Os, mode: Mode, hooks: FoundHoo
       el("div", { class: "tech-label", textContent: t.yourTech }),
       el("div", { class: "tech-name", id: "techName", textContent: f.technicianName }),
       el("div", { class: "tech-line", id: "techLine", textContent: f.technicianAccount ? fill(t.techLine, { account: f.technicianAccount, company: f.company }) : fill(t.techLine, { account: "", company: f.company }).replace(/^\s*·\s*/, "") })));
-  card.append(tech, el("p", { class: "note", textContent: t.isThis }));
+  body.append(tech, el("p", { class: "note", textContent: t.isThis }));
 
   const dl = el("div", { id: "dl", class: "dl" });
   if (os === "mac" || os === "win") {
@@ -124,17 +125,17 @@ export function foundCard(t: Dict, f: Found, os: Os, mode: Mode, hooks: FoundHoo
     dl.append(el("p", { class: "phone-note", id: "phoneNote", role: "note", textContent: mode === "link" ? t.phoneMail : t.phonePage }));
     if (os === "other") dl.append(el("p", { class: "small" }, el("a", { id: "dlMac", href: downloadPath(f.link, "mac"), textContent: t.dlMac }), " · ", el("a", { id: "dlWin", href: downloadPath(f.link, "win"), textContent: t.dlWin })));
   }
-  card.append(dl);
+  body.append(dl);
 
-  const li = (...parts: string[]) => el("li", {}, ...parts.map((p) => el("div", { textContent: p })));
-  card.append(el("ol", { class: "steps", id: "steps" }, li(t.step1), os === "mac" ? li(t.step2Mac) : os === "win" ? li(t.step2Win) : li(t.step2Mac, t.step2Win), li(t.step3)));
+  const li = (...parts: string[]) => el("li", {}, el("div", { class: "step-text" }, ...parts.map((p) => el("div", { textContent: p }))));
+  body.append(el("ol", { class: "steps", id: "steps" }, li(t.step1), os === "mac" ? li(t.step2Mac) : os === "win" ? li(t.step2Win) : li(t.step2Mac, t.step2Win), li(t.step3)));
 
   if (mode === "code" && hooks.onShare) {
     const share = el("button", { type: "button", id: "browserShare", class: "linklike small", textContent: t.share });
     share.onclick = () => hooks.onShare?.();
-    card.append(el("p", { id: "noInstall" }, share));
+    body.append(el("p", { id: "noInstall" }, share));
   }
   const u = formatUntil(f.expiresAt, f.timeZone);
-  card.append(el("p", { class: "foot", id: "until", textContent: fill(t.until, { time: u.time, zone: u.zone }) }));
+  body.append(el("p", { class: "foot", id: "until", textContent: fill(t.until, { time: u.time, zone: u.zone }) }));
   return card;
 }
