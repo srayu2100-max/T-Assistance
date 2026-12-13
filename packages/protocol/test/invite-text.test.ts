@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HELP_URL, InviteTextError, buildInviteText, buildLinkText, formatInviteExpiry, groupCode, type InviteInput, type LinkTextInput } from "../src/index.js";
+import { AUDIT_EVENT_TYPES, LIMITS, CODE_VALID_MINUTES, HELP_URL, InviteTextError, helpCodeUrl, buildInviteText, buildLinkText, formatInviteExpiry, groupCode, type InviteInput, type LinkTextInput } from "../src/index.js";
 
 const base: InviteInput = {
   lang: "en",
@@ -188,5 +188,19 @@ describe("buildLinkText: the link-only e-mail (help redesign D-H8, section 5)", 
   });
   it("buildInviteText (the code text) is unchanged", () => {
     expect(buildInviteText(base).text).toContain(`Download support app: ${HELP_URL}`);
+  });
+});
+
+describe("help code created (help redesign M2)", () => {
+  it("the copyable link is the help address with the nine digits, and nothing else", () => {
+    expect(helpCodeUrl("482915736")).toBe(`${HELP_URL}?c=482915736`);
+    for (const bad of ["48291573", "4829157361", "482 915 736", "48291573x", "", "482915736&x=1"]) expect(() => helpCodeUrl(bad), bad).toThrow(InviteTextError);
+  });
+  it("the code lives 5, 10 or 15 minutes at most", () => {
+    expect([...CODE_VALID_MINUTES]).toEqual([5, 10, 15]);
+    expect(Math.max(...CODE_VALID_MINUTES) * 60).toBe(LIMITS.maxCodeTtlSeconds);
+  });
+  it("the audit has the three M2 events, once each", () => {
+    for (const n of ["code_copied", "code_link_copied", "code_expiry_changed", "link_emailed"]) expect(AUDIT_EVENT_TYPES.filter((x) => x === n), n).toHaveLength(1);
   });
 });

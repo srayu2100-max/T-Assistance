@@ -4,14 +4,14 @@ import { HelpLookupResponseSchema, LinkStatusResponseSchema, safeParse, type Hel
 import { STRINGS, type Key } from "./help-i18n.js";
 
 export type Os = "mac" | "win" | "phone" | "other";
+/** Chrome or Edge (not Opera, not Firefox): the browsers that may warn about an unsigned download and offer "Keep". */
+export function warnsOnDownload(ua: string): boolean { return /\b(Chrome|Edg|EdgA|EdgiOS)\//.test(ua) && !/OPR\/|Firefox\//.test(ua); }
+
 export interface NavLike { userAgent?: string; platform?: string; maxTouchPoints?: number; userAgentData?: { platform?: string; mobile?: boolean } }
 /**
  * What the browser says it is (D-H7). `phone`: an iPhone, iPod, iPad (also one that calls itself a Mac but has touch points), Android, or
  * userAgentData.mobile. `other`: Linux, ChromeOS and anything unknown. The support app runs on Mac and Windows only.
  */
-/** Chrome or Edge (not Opera, not Firefox): the browsers that may warn about an unsigned download and offer "Keep". */
-export function warnsOnDownload(ua: string): boolean { return /\b(Chrome|Edg|EdgA|EdgiOS)\//.test(ua) && !/OPR\/|Firefox\//.test(ua); }
-
 export function detectOs(nav: NavLike): Os {
   const ua = nav.userAgent ?? "", p = (nav.userAgentData?.platform ?? nav.platform ?? "").toLowerCase();
   if (nav.userAgentData?.mobile === true) return "phone";
