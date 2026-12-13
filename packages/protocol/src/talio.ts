@@ -56,6 +56,14 @@ export const TaOpAuthorizeResponseSchema = so({ type: z.literal("op_authorized")
  * learns which company and technician it belongs to. It does not use the code up and returns nothing secret: the tenant key
  * is printed in every help link already. Failures answer one identical 404 and count like join failures.
  */
+/** The logo reference (docs/design/help-redesign.md D-H2): `<company>-<22 base64url chars>`. The page loads `src` from the Talio Worker (`/help/logo/<ref>`). */
+export const LOGO_REF_RE = /^\d{1,4}-[A-Za-z0-9_-]{22}$/;
+export const LogoRefSchema = so({
+  src: z.string().regex(/^\/help\/logo\/\d{1,4}-[A-Za-z0-9_-]{22}$/),   // same-origin path only
+  w: z.number().int().min(1).max(LIMITS.logoMaxSide),
+  h: z.number().int().min(1).max(LIMITS.logoMaxSide),
+});
+export type LogoRef = z.infer<typeof LogoRefSchema>;
 export const HelpLookupRequestSchema = so({ code: z.string().min(1).max(32) });
 export const HelpLookupResponseSchema = so({
   tenant: z.string().regex(/^[A-Za-z2-7]{16}$/),
@@ -64,10 +72,36 @@ export const HelpLookupResponseSchema = so({
   /** W1b: the one-time help link `L` for this session (kind `help`, 15 minutes). The page sends it to /d/<L>. */
   link: z.string().regex(LINK_RE),
   linkExpiresAt: z.string().max(40),
+  /** Help redesign (D-H10): optional, so an older page that parses strictly is not the only reader. The company's IANA zone, for the "valid until" line. */
+  timeZone: z.string().max(64).optional(),
+  /** Help redesign (D-H1 to D-H3): a same-origin reference to the hotel's logo; absent when there is no valid logo. */
+  logo: LogoRefSchema.optional(),
 });
 /** Public: what a download page shows before the app is opened (design 3.1). Any failure is the same 404. */
 export const LinkStatusRequestSchema = so({ link: z.string().regex(LINK_RE) });
-export const LinkStatusResponseSchema = so({ valid: z.literal(true), company: z.string().min(1).max(LIMITS.displayNameChars), technicianName: z.string().min(1).max(LIMITS.displayNameChars), expiresAt: z.string().max(40) });
+export const LinkStatusResponseSchema = so({
+  valid: z.literal(true),
+  company: z.string().min(1).max(LIMITS.displayNameChars),
+  technicianName: z.string().min(1).max(LIMITS.displayNameChars),
+  expiresAt: z.string().max(40),
+  /** Help redesign (D-H10): all optional. */
+  technicianAccount: z.string().max(LIMITS.displayNameChars).optional(),
+  timeZone: z.string().max(64).optional(),
+  logo: LogoRefSchema.optional(),
+});
+/**
+ * Public, called by the Talio Worker only (D-H3): the bytes of the logo behind a reference, base64 with no `data:` prefix.
+ * Every failure is one identical 404 on the server.
+ */
+export const HelpLogoRequestSchema = so({ ref: z.string().regex(LOGO_REF_RE) });
+export const HelpLogoResponseSchema = so({
+  mime: z.enum(["image/png", "image/jpeg"]),
+  data: z.string().max(LIMITS.logoMaxDataChars).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+  w: z.number().int().min(1).max(LIMITS.logoMaxSide),
+  h: z.number().int().min(1).max(LIMITS.logoMaxSide),
+});
+export type HelpLogoRequest = z.infer<typeof HelpLogoRequestSchema>;
+export type HelpLogoResponse = z.infer<typeof HelpLogoResponseSchema>;
 export type LinkStatusRequest = z.infer<typeof LinkStatusRequestSchema>;
 export type LinkStatusResponse = z.infer<typeof LinkStatusResponseSchema>;
 export type HelpLookupRequest = z.infer<typeof HelpLookupRequestSchema>;

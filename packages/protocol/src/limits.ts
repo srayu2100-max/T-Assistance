@@ -66,6 +66,11 @@ export const LIMITS = {
   // per-IP window (review M2): at most helpLookupSuccessPerIp in helpLookupSuccessWindowSeconds, then 429.
   helpLookupSuccessPerIp: 30,
   helpLookupSuccessWindowSeconds: 15 * 60,
+  /** Help redesign (D-H3, item 67): logo requests that fail share one global window of their own; they never touch the join windows. */
+  helpLogoFailuresGlobalPerMinute: 120,
+  /** The hotel's logo (Talio's saveLogo): the data URL is at most this many characters, each side at most this many pixels. */
+  logoMaxDataChars: 140000,
+  logoMaxSide: 420,
   /** Way 2 (W2) values, fixed here so the agent and the function agree: e-mailed link life (minutes), its range, links per session. */
   linkTtlMinDefault: 60,
   linkTtlMinMax: 240,

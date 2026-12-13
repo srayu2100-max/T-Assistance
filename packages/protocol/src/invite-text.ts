@@ -1,4 +1,6 @@
 import { sanitizeForDisplay } from "./sanitize.js";
+import { LINK_RE } from "./download.js";
+import { LIMITS } from "./limits.js";
 
 /**
  * The e-mail invitation for an attended session (docs/design/v2-complete.md D16, owner decision in section ME).
@@ -150,4 +152,81 @@ export function buildInviteText(input: InviteInput): { subject: string; text: st
   const subject = langs.map((l) => STRINGS[l].subject(f.company)).join(" / ").slice(0, 200);
   const text = langs.map((l) => one(STRINGS[l], f)).join("\n\n----------------------------------------\n\n");
   return { subject, text };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The link-only e-mail (docs/design/help-redesign.md D-H8 and section 5): the hotel's logo (added by the mail frame), one
+// sentence, ONE button (a one-time /d/<L> link) and one closing paragraph. There is no help code in it.
+
+export interface LinkTextInput {
+  lang: InviteLang;
+  /** From the sign-in record, never typed. */
+  technicianName: string;
+  company: string;
+  /** The one-time link token `L` (43 characters, base64url). */
+  link: string;
+  /** The link's lifetime in minutes (15 to 240; 60 by default). */
+  ttlMin: number;
+}
+
+interface LinkStrings {
+  subject: (company: string) => string;
+  heading: string;
+  sentence: (name: string, company: string) => string;
+  /** Button label in Talio's mail frame: 2-40 chars, no colon. */
+  button: string;
+  closing: (minutes: number) => string;
+}
+
+const LINK_STRINGS: Record<"en" | "th" | "lo", LinkStrings> = {
+  en: {
+    subject: (company) => `IT support: start a support session (${company})`,
+    heading: "Start a support session",
+    sentence: (name, company) => `${name} from IT at ${company} would like to start a support session with you. Click the button and open the file. It connects by itself.`,
+    button: "Start support session",
+    closing: (m) => `The session is encrypted. The technician sees your screen only after you allow it, and you can end the session at any time. The link works once, for ${m} minutes. If you did not expect this e-mail, do not continue and call IT.`,
+  },
+  th: {
+    subject: (company) => `IT Support: เริ่มการช่วยเหลือระยะไกล (${company})`,
+    heading: "เริ่มการช่วยเหลือระยะไกล",
+    sentence: (name, company) => `${name} จากฝ่ายไอทีของ ${company} ต้องการเริ่มการช่วยเหลือระยะไกลกับคุณ กดปุ่มแล้วเปิดไฟล์ แอปจะเชื่อมต่อเอง`,
+    button: "เริ่มการช่วยเหลือ",
+    closing: (m) => `การช่วยเหลือนี้ถูกเข้ารหัส ช่างเทคนิคจะเห็นหน้าจอของคุณหลังจากคุณอนุญาตเท่านั้น และคุณจบการช่วยเหลือได้ทุกเมื่อ ลิงก์ใช้ได้ครั้งเดียว ภายใน ${m} นาที หากคุณไม่ได้คาดว่าจะได้รับอีเมลนี้ อย่าดำเนินการต่อและโทรหาฝ่ายไอที`,
+  },
+  lo: {
+    subject: (company) => `IT Support: ເລີ່ມການຊ່ວຍເຫຼືອທາງໄກ (${company})`,
+    heading: "ເລີ່ມການຊ່ວຍເຫຼືອທາງໄກ",
+    sentence: (name, company) => `${name} ຈາກຝ່າຍໄອທີຂອງ ${company} ຕ້ອງການເລີ່ມການຊ່ວຍເຫຼືອທາງໄກກັບທ່ານ. ກົດປຸ່ມ ແລ້ວເປີດໄຟລ໌. ແອັບຈະເຊື່ອມຕໍ່ເອງ`,
+    button: "ເລີ່ມການຊ່ວຍເຫຼືອ",
+    closing: (m) => `ການຊ່ວຍເຫຼືອນີ້ຖືກເຂົ້າລະຫັດ. ຊ່າງເທັກນິກຈະເຫັນໜ້າຈໍຂອງທ່ານ ຫຼັງຈາກທ່ານອະນຸຍາດເທົ່ານັ້ນ ແລະ ທ່ານຢຸດການຊ່ວຍເຫຼືອໄດ້ທຸກເວລາ. ລິ້ງໃຊ້ໄດ້ເທື່ອດຽວ ພາຍໃນ ${m} ນາທີ. ຖ້າທ່ານບໍ່ໄດ້ຄາດວ່າຈະໄດ້ຮັບອີເມວນີ້ ຢ່າດຳເນີນການຕໍ່ ແລະ ໂທຫາຝ່າຍໄອທີ`,
+  },
+};
+
+/** The page address in an e-mailed link: `https://<INVITE_HOST>/d/<L>?l=<lang>`. */
+export function linkUrl(link: string, lang: "en" | "th" | "lo"): string {
+  if (!LINK_RE.test(link)) throw new InviteTextError("link must be a 43-character token");
+  return `https://${INVITE_HOST}/d/${link}?l=${lang}`;
+}
+
+/**
+ * The link-only employee e-mail. Four paragraphs per language (heading, sentence, the button line `Label: URL`, closing); Thai or
+ * Lao first, then English below the separator. `heading` is the first language's heading (the mail frame's title). Every value is
+ * sanitised and whitespace-collapsed, so a newline in a name cannot add a paragraph.
+ */
+export function buildLinkText(input: LinkTextInput): { subject: string; text: string; heading: string } {
+  if (!LINK_RE.test(input.link)) throw new InviteTextError("link must be a 43-character token");
+  if (!Number.isInteger(input.ttlMin) || input.ttlMin < LIMITS.linkTtlMinMin || input.ttlMin > LIMITS.linkTtlMinMax) throw new InviteTextError("ttlMin must be 15 to 240");
+  const clean = (v: string, max: number): string => sanitizeForDisplay(v, max).replace(/\s+/g, " ").trim();
+  const name = clean(input.technicianName, 100), company = clean(input.company, 100);
+  if (!name || !company) throw new InviteTextError("technician name and company are required");
+  const first = input.lang === "la" ? "lo" : input.lang;
+  const langs: Array<"en" | "th" | "lo"> = first === "en" ? ["en"] : [first, "en"];
+  const subject = langs.map((l) => LINK_STRINGS[l].subject(company)).join(" / ").slice(0, 200);
+  const text = langs
+    .map((l) => {
+      const s = LINK_STRINGS[l];
+      return [s.heading, s.sentence(name, company), `${s.button}: ${linkUrl(input.link, l)}`, s.closing(input.ttlMin)].join("\n\n");
+    })
+    .join("\n\n----------------------------------------\n\n");
+  return { subject, text, heading: LINK_STRINGS[langs[0]!].heading };
 }

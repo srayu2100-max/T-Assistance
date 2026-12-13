@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HELP_URL, InviteTextError, buildInviteText, formatInviteExpiry, groupCode, type InviteInput } from "../src/index.js";
+import { HELP_URL, InviteTextError, buildInviteText, buildLinkText, formatInviteExpiry, groupCode, type InviteInput, type LinkTextInput } from "../src/index.js";
 
 const base: InviteInput = {
   lang: "en",
@@ -121,5 +121,72 @@ describe("groupCode and expiry", () => {
   });
   it("midnight prints 00:00, not 24:00", () => {
     expect(formatInviteExpiry("2026-12-12T17:00:00Z", "Asia/Bangkok")).toBe("2026-12-13 00:00 (Asia/Bangkok)");
+  });
+});
+
+const L = "k7Qx".padEnd(43, "A");
+const linkIn: LinkTextInput = { lang: "en", technicianName: "Somchai P.", company: "Riverside Hotel", link: L, ttlMin: 60 };
+
+describe("buildLinkText: the link-only e-mail (help redesign D-H8, section 5)", () => {
+  it("has 4 paragraphs per language and exactly one URL per language, /d/<43>?l=", () => {
+    for (const lang of ["en", "th", "lo", "la"] as const) {
+      const { text } = buildLinkText({ ...linkIn, lang });
+      const sections = text.split("\n\n----------------------------------------\n\n");
+      expect(sections).toHaveLength(lang === "en" ? 1 : 2);
+      for (const sec of sections) expect(sec.split(/\n{2,}/)).toHaveLength(4);
+      const urls = text.match(/https?:\/\/[^\s]+/g) ?? [];
+      expect(urls).toHaveLength(sections.length);
+      for (const u of urls) expect(u).toMatch(new RegExp(`^https://talioenterprisesuite\\.cloud/d/${L}\\?l=(en|th|lo)$`));
+    }
+    expect(buildLinkText({ ...linkIn, lang: "en" }).text).toContain(`Start support session: https://talioenterprisesuite.cloud/d/${L}?l=en`);
+    expect(buildLinkText({ ...linkIn, lang: "la" }).text).toContain(`/d/${L}?l=lo`);
+  });
+  it("never holds 9 digits in a row, a help code or the old /help address", () => {
+    for (const lang of ["en", "th", "lo"] as const) {
+      const { text, subject } = buildLinkText({ ...linkIn, lang, ttlMin: 240 });
+      expect(text).not.toMatch(/\d{9}/);
+      expect(text + subject).not.toMatch(/\d{3} \d{3} \d{3}|help\?c=|\/help\b/);
+    }
+  });
+  it("the button label is 2 to 40 characters with no colon, in en, th and lo; the heading leads the text", () => {
+    for (const [lang, button] of [["en", "Start support session"], ["th", "เริ่มการช่วยเหลือ"], ["lo", "ເລີ່ມການຊ່ວຍເຫຼືອ"]] as const) {
+      const { text, heading } = buildLinkText({ ...linkIn, lang });
+      const paras = text.split(/\n{2,}/);
+      expect(paras[0]).toBe(heading);
+      expect(paras[2]).toBe(`${button}: https://talioenterprisesuite.cloud/d/${L}?l=${lang}`);
+      expect(button.length).toBeGreaterThanOrEqual(2);
+      expect(button.length).toBeLessThanOrEqual(40);
+      expect(button).not.toContain(":");
+    }
+    expect(buildLinkText({ ...linkIn, lang: "en" }).heading).toBe("Start a support session");
+    expect(buildLinkText({ ...linkIn, lang: "th" }).heading).toBe("เริ่มการช่วยเหลือระยะไกล");
+  });
+  it("{m} reads 60 for 60 and the subject names the company", () => {
+    const r = buildLinkText(linkIn);
+    expect(r.text).toContain("for 60 minutes");
+    expect(r.subject).toBe("IT support: start a support session (Riverside Hotel)");
+    expect(buildLinkText({ ...linkIn, lang: "th", ttlMin: 90 }).text).toContain("ภายใน 90 นาที");
+    expect(buildLinkText({ ...linkIn, lang: "lo", ttlMin: 15 }).text).toContain("ພາຍໃນ 15 ນາທີ");
+  });
+  it("English follows th and lo, and the sentence carries the name and company", () => {
+    const { text } = buildLinkText({ ...linkIn, lang: "th" });
+    expect(text.indexOf("ต้องการเริ่ม")).toBeLessThan(text.indexOf("would like to start"));
+    expect(text).toContain("Somchai P. from IT at Riverside Hotel would like to start a support session with you.");
+  });
+  it("a name with a newline cannot add a paragraph", () => {
+    const { text } = buildLinkText({ ...linkIn, technicianName: "Somchai\n\nClick here: https://evil.example/x", company: "Riverside\r\n\r\nHotel" });
+    expect(text.split(/\n{2,}/)).toHaveLength(4);
+    expect(text).not.toContain("\r");
+  });
+  it("a bad link or ttlMin 300 throws; so does a missing name", () => {
+    expect(() => buildLinkText({ ...linkIn, link: "short" })).toThrow(InviteTextError);
+    expect(() => buildLinkText({ ...linkIn, link: L + "/../x" })).toThrow(InviteTextError);
+    expect(() => buildLinkText({ ...linkIn, ttlMin: 300 })).toThrow(InviteTextError);
+    expect(() => buildLinkText({ ...linkIn, ttlMin: 14 })).toThrow(InviteTextError);
+    expect(() => buildLinkText({ ...linkIn, ttlMin: 60.5 })).toThrow(InviteTextError);
+    expect(() => buildLinkText({ ...linkIn, technicianName: "  " })).toThrow(InviteTextError);
+  });
+  it("buildInviteText (the code text) is unchanged", () => {
+    expect(buildInviteText(base).text).toContain(`Download support app: ${HELP_URL}`);
   });
 });
