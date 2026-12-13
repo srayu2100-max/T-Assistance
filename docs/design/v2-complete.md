@@ -82,7 +82,10 @@ long-poll ≤ ~25 s, no WebSocket server, 500 k function calls a month, 200 conc
 **Encoding:** H.264 Constrained Baseline, Annex B, from the OS encoder. On Windows that is the Media Foundation H.264 MFT
 (hardware when present, otherwise Microsoft's software MFT). On macOS it is VideoToolbox. When no H.264 encoder exists
 (Windows "N" editions without the Media Feature Pack, some VMs), the helper falls back to **JPEG** through WIC (Windows) or
-ImageIO (macOS). Both encoders ship with the OS, so nothing is licensed or downloaded.
+ImageIO (macOS). Both encoders ship with the OS, so nothing is licensed or downloaded. (As built in M1-A the JPEG
+fallback is a pure Rust encoder, the Windows build uses Microsoft's synchronous software H.264 MFT, and sizes above
+3840x2160 use JPEG; the helper's `hello` carries `h264Unavailable` with the reason whenever H.264 is not offered, and
+the agent logs it.) On macOS older than 13.3 the helper refuses with `os_unsupported` and a message.
 
 **Input:** Windows `SendInput`; macOS `CGEventPost` (needs the Accessibility permission).
 

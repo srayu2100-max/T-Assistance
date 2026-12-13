@@ -18,12 +18,13 @@ import {
 import type { AgentConfig } from "./config.js";
 import type { LocalLog } from "./locallog.js";
 import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, vetRequestedPath, type PullPrepared } from "./ops/files.js";
+import type { ScreenService } from "./ops/screen.js";
 import type { ShellRunner } from "./ops/shell.js";
 import type { Peer } from "./peer.js";
 import type { AgentPolicy } from "./policy.js";
 import type { EmployeeUi } from "./ui/types.js";
 
-type AgentCap = Exclude<Capability, "view">;
+type AgentCap = Capability;
 
 export interface RequestHost {
   config: AgentConfig;
@@ -32,6 +33,7 @@ export interface RequestHost {
   ui: EmployeeUi;
   policy: AgentPolicy;
   shell: ShellRunner;
+  screen: ScreenService;
   forbiddenDirs: string[];
   platform: NodeJS.Platform;
   transferIdleMs: number;
@@ -162,6 +164,23 @@ export class RequestHandler {
         return;
       case "chat":
         return this.chatIn(pid, req.id, req.text);
+      case "screen.displays":
+        return this.h.screen.displays(pid, req.id);
+      case "screen.start":
+        return this.h.screen.start(pid, req);
+      case "screen.stop":
+        return this.h.screen.stop(pid, req.id);
+      case "screen.keyframe":
+        return this.h.screen.keyframe(pid);
+      case "screen.quality":
+        return this.h.screen.quality(pid, req);
+      case "control.start":
+        return this.h.screen.controlStart(pid, req.id);
+      case "control.stop":
+        return this.h.screen.controlStop(pid, req.id);
+      default:
+        // The other protocol 3 operations arrive with their own milestones.
+        return this.error(pid, "not_implemented", { id: "id" in req ? (req as { id?: string }).id : undefined });
     }
   }
 
@@ -369,8 +388,9 @@ export class RequestHandler {
     channel.onmessage = (e) => {
       const d = e.data as unknown;
       let chunk: Uint8Array | undefined;
-      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d);
-      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      // Copy on arrival: the channel may reuse the delivered buffer while the chunk waits in a queue (review L3).
+      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d.slice(0));
+      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice();
       if (!chunk || chunk.length > LIMITS.fileChunkBytes * 4) {
         void this.failPush(st, "bad_request");
         return;
@@ -596,6 +616,7 @@ export class RequestHandler {
    */
   async abortFor(pid: string, caps?: readonly Capability[]): Promise<void> {
     const all = !caps;
+    await this.h.screen.abortFor(pid, caps);
     if (all || caps.includes("chat")) this.heldChat.delete(pid);
     if (all || caps.includes("shell")) this.h.shell.killForParticipant(pid);
     for (const st of [...this.pushes.values()]) {
@@ -607,6 +628,7 @@ export class RequestHandler {
   }
 
   async abortAll(): Promise<void> {
+    await this.h.screen.abortAll();
     this.h.shell.killAll();
     for (const st of [...this.pushes.values()]) {
       st.done = true;

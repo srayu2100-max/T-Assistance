@@ -1,7 +1,7 @@
 import { SAS_GATED, type Capability, type ErrorCode } from "@t-assistance/protocol";
 
-/** What an agent can do at all (screen view is the web endpoint's job). */
-export const AGENT_CAPABILITIES: readonly Capability[] = ["chat", "sysinfo", "shell", "files_push", "files_pull"];
+/** What an agent can do at all. `view` and `control` (protocol 3) need the helper; see AgentSession.checkHelper. */
+export const AGENT_CAPABILITIES: readonly Capability[] = ["chat", "sysinfo", "shell", "files_push", "files_pull", "view", "control"];
 
 export interface ParticipantPolicyState {
   /** The employee's local decision. The only thing consent is ever derived from. */
@@ -26,8 +26,8 @@ export type PolicyResult = { ok: true } | { ok: false; code: ErrorCode; message:
 export class AgentPolicy {
   private readonly state = new Map<string, ParticipantPolicyState>();
   signalingConnected = false;
-  /** Capabilities this agent cannot provide right now (for example `shell` on Windows without a working helper). */
-  private readonly unavailable = new Set<Capability>();
+  /** Capabilities this agent cannot provide right now (for example `shell` on Windows without a working helper), by reason. */
+  private readonly unavailableBy = new Map<string, Set<Capability>>();
 
   constructor(private readonly requireSas = true) {}
   get sasRequired(): boolean {
@@ -43,12 +43,13 @@ export class AgentPolicy {
     return s;
   }
 
-  setUnavailable(caps: readonly Capability[]): void {
-    this.unavailable.clear();
-    for (const c of caps) this.unavailable.add(c);
+  /** Replaces what one reason (`jobcheck`, `screen`, ...) makes unavailable; reasons do not undo each other. */
+  setUnavailable(caps: readonly Capability[], reason = "jobcheck"): void {
+    this.unavailableBy.set(reason, new Set(caps));
   }
   isUnavailable(cap: Capability): boolean {
-    return this.unavailable.has(cap);
+    for (const s of this.unavailableBy.values()) if (s.has(cap)) return true;
+    return false;
   }
 
   has(pid: string): boolean {
@@ -79,7 +80,9 @@ export class AgentPolicy {
     const s = this.state.get(pid);
     if (!s) return [];
     const removed: Capability[] = [];
-    for (const c of caps) if (s.consent.delete(c)) removed.push(c);
+    // `control` is useless without `view`, so it goes with it.
+    const all = caps.includes("view") ? [...caps, "control" as const] : caps;
+    for (const c of all) if (s.consent.delete(c)) removed.push(c);
     return removed;
   }
 
@@ -97,11 +100,16 @@ export class AgentPolicy {
     return this.state.get(pid)?.sasConfirmed ?? false;
   }
 
-  mayPerform(pid: string, cap: Exclude<Capability, "view">): PolicyResult {
+  mayPerform(pid: string, cap: Capability): PolicyResult {
+    if (cap === "control") {
+      // Control is only ever effective together with view (design D10).
+      const v = this.mayPerform(pid, "view");
+      if (!v.ok) return v;
+    }
     if (!this.signalingConnected) {
       return { ok: false, code: "not_authorized_by_server", message: "Not connected to the support server" };
     }
-    if (this.unavailable.has(cap)) {
+    if (this.isUnavailable(cap)) {
       return { ok: false, code: "helper_unavailable", message: `${cap} is not available on this computer right now` };
     }
     const s = this.state.get(pid);
@@ -119,10 +127,10 @@ export class AgentPolicy {
 
   /** What the technician may currently do (for `caps` / `hello` events and the banner). */
   effective(pid: string): Capability[] {
-    return AGENT_CAPABILITIES.filter((c) => this.mayPerformIgnoringConnection(pid, c as Exclude<Capability, "view">));
+    return AGENT_CAPABILITIES.filter((c) => this.mayPerformIgnoringConnection(pid, c));
   }
 
-  private mayPerformIgnoringConnection(pid: string, cap: Exclude<Capability, "view">): boolean {
+  private mayPerformIgnoringConnection(pid: string, cap: Capability): boolean {
     const was = this.signalingConnected;
     this.signalingConnected = true;
     const r = this.mayPerform(pid, cap);

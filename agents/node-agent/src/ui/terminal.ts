@@ -4,19 +4,22 @@ import { sanitizeForDisplay, type Capability } from "@t-assistance/protocol";
 import type { BannerState, EmployeeUi, ParticipantDecision, ParticipantPrompt, UiNotice, UserCommand } from "./types.js";
 
 /** The capabilities this (protocol 2) agent can prompt for; the protocol 3 ones come with their own consent texts (design 5.3). */
-type V2AgentCap = Extract<Capability, "chat" | "sysinfo" | "shell" | "files_push" | "files_pull">;
+type V2AgentCap = Extract<Capability, "chat" | "sysinfo" | "shell" | "files_push" | "files_pull" | "view" | "control">;
 const CAP_TEXT: Record<V2AgentCap, (n: string) => string> = {
   chat: (n) => `Chat with ${n}`,
   sysinfo: (n) => `Let ${n} read this PC's system information (hardware, OS, disks, network, users)`,
   shell: (n) => `Let ${n} run commands AS YOU. They can run any program and read or change any of your files. Every command is written to the audit log, including its text. When access ends, what they started is stopped, but a program built to hide from that can survive until you restart the PC (on Windows: Task Scheduler, WMI, a service, or runas with other credentials)`,
   files_push: (n) => `Let ${n} send files to Downloads/T-Assistance`,
   files_pull: (n) => `Let ${n} ask for files from this PC (you approve each file)`,
+  // Design 5.3: the banner shows while they can see it; Stop revokes at once.
+  view: (n) => `Let ${n} see your screen. A banner shows while they can see it; click Stop at any time.`,
+  control: (n) => `Let ${n} use your mouse and keyboard. They can do anything you can do on this computer.`,
 };
 
 /** U+23CE, built from its code point (this file is plain ASCII). */
 const RETURN_MARK = String.fromCodePoint(0x23ce);
 
-const CAPS: V2AgentCap[] = ["chat", "sysinfo", "shell", "files_push", "files_pull"];
+const CAPS: V2AgentCap[] = ["chat", "sysinfo", "shell", "files_push", "files_pull", "view", "control"];
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;

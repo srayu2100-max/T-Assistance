@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { isAbsolute, win32 } from "node:path";
-import { LIMITS } from "@t-assistance/protocol";
+import { LIMITS, sanitizeForLog } from "@t-assistance/protocol";
 import { childEnv } from "./ops/shell.js";
 
 /**
@@ -153,7 +153,7 @@ export function parseVideoFrame(payload: Buffer): VideoFrame {
   if (header.codec !== VIDEO_CODEC_H264 && header.codec !== VIDEO_CODEC_JPEG) throw new HelperProtocolError(`unknown codec ${header.codec}`);
   if ((header.flags & ~VIDEO_FLAG_KEYFRAME) !== 0) throw new HelperProtocolError("unknown video flags");
   if (header.display > 63) throw new HelperProtocolError("display out of range");
-  if (header.width < 1 || header.height < 1 || header.width > LIMITS.screenMaxWidth * 2 || header.height > LIMITS.screenMaxWidth * 2) {
+  if (header.width < 1 || header.height < 1 || header.width > 8192 || header.height > 8192) {
     throw new HelperProtocolError("video dimensions out of range");
   }
   const data = payload.subarray(VIDEO_HEADER_BYTES);
@@ -161,24 +161,34 @@ export function parseVideoFrame(payload: Buffer): VideoFrame {
   return { header, data };
 }
 
+export interface HelperDisplay {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
 export interface HelperHello {
   version: number;
   platform: "windows" | "macos" | "linux";
   encoders: string[];
   features: string[];
+  /** Why the OS H.264 encoder is not used (Windows N edition, no encoder on this Mac, ...). Absent when H.264 works. */
+  h264Unavailable?: string;
 }
 
 export type HelperMessage =
   | ({ t: "hello" } & HelperHello)
-  | { t: "displays"; list: Record<string, unknown>[] }
-  | { t: "capture.started"; [k: string]: unknown }
+  | { t: "displays"; list: HelperDisplay[] }
+  | { t: "capture.started"; display: number; width: number; height: number; fps: number; codec: "jpeg" | "h264" }
   | { t: "capture.stopped"; reason: string }
-  | { t: "banner.shown" }
+  | { t: "banner.shown"; seq?: number }
   | { t: "banner.closed" }
-  | { t: "banner.button"; name: "stop" | "end" | "chat" }
+  | { t: "banner.button"; name: "stop" | "stop_control" | "end" | "chat" }
   | { t: "consent.result"; granted: string[] | null }
   | { t: "sas.typed"; digits: string }
-  | { t: "permission"; kind: string; state: string }
+  | { t: "permission"; kind: "screen_recording" | "accessibility"; state: "granted" | "denied" | "asking" }
   | { t: "presence"; present: boolean; locked: boolean; idleS: number; user: string }
   | { t: "secure_desktop"; active: boolean }
   | { t: "help.request"; problem: string }
@@ -200,22 +210,35 @@ export function parseHelperMessage(v: unknown): HelperMessage {
     case "hello":
       if (!isNat(v.version, 1_000_000) || !(v.platform === "windows" || v.platform === "macos" || v.platform === "linux")) return bad("bad hello");
       if (!isStrList(v.encoders, 16, 32) || !isStrList(v.features, 64, 64)) return bad("bad hello lists");
-      return { t: "hello", version: v.version, platform: v.platform, encoders: v.encoders, features: v.features };
+      if (v.h264Unavailable !== undefined && !isStr(v.h264Unavailable, 200)) return bad("bad hello h264Unavailable");
+      return { t: "hello", version: v.version, platform: v.platform, encoders: v.encoders, features: v.features, ...(v.h264Unavailable !== undefined ? { h264Unavailable: v.h264Unavailable } : {}) };
     case "displays":
-      if (!Array.isArray(v.list) || v.list.length > 64 || !v.list.every(isObj)) return bad("bad displays");
-      return { t: "displays", list: v.list as Obj[] };
+      if (!Array.isArray(v.list) || v.list.length > 16) return bad("bad displays");
+      // Only the known fields are copied, each checked against the protocol limits (M2 review L4).
+      return {
+        t: "displays",
+        list: v.list.map((d): HelperDisplay => {
+          if (!isObj(d) || !isNat(d.id, 63) || !isStr(d.name, LIMITS.shortTextChars) || !isNat(d.width, 8192) || !isNat(d.height, 8192) || d.width < 1 || d.height < 1 || typeof d.primary !== "boolean") {
+            return bad("bad display entry");
+          }
+          return { id: d.id, name: d.name, width: d.width, height: d.height, primary: d.primary };
+        }),
+      };
     case "capture.started": {
-      if (v.display !== undefined && !isNat(v.display, 63)) return bad("bad display");
-      return { ...(v as Obj), t: "capture.started" };
+      if (!isNat(v.display, 63) || !isNat(v.width, 8192) || !isNat(v.height, 8192) || v.width < 1 || v.height < 1) return bad("bad capture.started");
+      if (!isNat(v.fps, LIMITS.screenMaxFps) || v.fps < 1 || (v.codec !== "jpeg" && v.codec !== "h264")) return bad("bad capture.started");
+      return { t: "capture.started", display: v.display, width: v.width, height: v.height, fps: v.fps, codec: v.codec };
     }
     case "capture.stopped":
       if (!isStr(v.reason, 64)) return bad("bad reason");
       return { t: "capture.stopped", reason: v.reason };
     case "banner.shown":
+      // The helper echoes the number of the `banner.show` that is now on screen (review L6).
+      return typeof v.seq === "number" && Number.isInteger(v.seq) && v.seq >= 0 && v.seq <= 0xffffffff ? { t: "banner.shown", seq: v.seq } : { t: "banner.shown" };
     case "banner.closed":
       return { t: v.t };
     case "banner.button":
-      if (v.name !== "stop" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
+      if (v.name !== "stop" && v.name !== "stop_control" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
       return { t: "banner.button", name: v.name };
     case "consent.result":
       if (v.granted !== null && !isStrList(v.granted, 32, 32)) return bad("bad consent result");
@@ -224,7 +247,7 @@ export function parseHelperMessage(v: unknown): HelperMessage {
       if (typeof v.digits !== "string" || !/^\d{1,12}$/.test(v.digits)) return bad("bad sas digits");
       return { t: "sas.typed", digits: v.digits };
     case "permission":
-      if (!isStr(v.kind, 32) || !isStr(v.state, 32)) return bad("bad permission");
+      if ((v.kind !== "screen_recording" && v.kind !== "accessibility") || (v.state !== "granted" && v.state !== "denied" && v.state !== "asking")) return bad("bad permission");
       return { t: "permission", kind: v.kind, state: v.state };
     case "presence":
       if (typeof v.present !== "boolean" || typeof v.locked !== "boolean" || !isNat(v.idleS, 31_536_000) || !isStr(v.user, 256)) return bad("bad presence");
@@ -431,13 +454,13 @@ export class HelperClient {
             if (!greeted) {
               if (f.kind !== KIND_JSON) throw new HelperProtocolError("the helper did not start with hello");
               const m = parseHelperMessage(parseJson(f.payload));
-              if (m.t === "error") return fail(`the helper refused to start: ${m.code}`);
+              if (m.t === "error") return fail(`the helper refused to start: ${m.code}: ${sanitizeForLog(m.message, 200)}`);
               if (m.t !== "hello") throw new HelperProtocolError("the helper did not start with hello");
               if (m.version !== HELPER_PROTOCOL_VERSION) return fail(`the helper speaks protocol ${m.version}, not ${HELPER_PROTOCOL_VERSION}`);
               greeted = true;
               settled = true;
               clearTimeout(timer);
-              resolve({ version: m.version, platform: m.platform, encoders: m.encoders, features: m.features });
+              resolve({ version: m.version, platform: m.platform, encoders: m.encoders, features: m.features, ...(m.h264Unavailable !== undefined ? { h264Unavailable: m.h264Unavailable } : {}) });
             } else if (f.kind === KIND_VIDEO) {
               this.o.onVideo?.(parseVideoFrame(f.payload));
             } else {

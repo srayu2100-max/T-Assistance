@@ -4,6 +4,7 @@ import {
   extractFingerprint,
   formatSas,
   parseCtlEvent,
+  normalizeInput,
   parseJsonText,
   sha256Hex,
   verifySasCommitment,
@@ -12,6 +13,7 @@ import {
   type CtlRequest,
   type ErrorCode,
   type IceCandidateInit,
+  type InputEvent,
   type ShellKind,
   type SystemInfo,
 } from "@t-assistance/protocol";
@@ -52,6 +54,11 @@ export class AgentError extends Error {
 }
 
 export type CtlHello = Extract<CtlEvent, { t: "hello" }>;
+
+export type ScreenStarted = Extract<CtlEvent, { t: "screen.started" }>;
+export type ScreenStoppedReason = Extract<CtlEvent, { t: "screen.stopped" }>["reason"];
+export type PermissionEvent = Extract<CtlEvent, { t: "permission" }>;
+export type ScreenDisplay = Extract<CtlEvent, { t: "screen.displays" }>["displays"][number];
 
 export interface ShellResult {
   exitCode: number | null;
@@ -138,6 +145,14 @@ export class AgentClient {
   private errorHandlers = new Set<(e: AgentError, ctx: { id?: string; transferId?: string }) => void>();
   private sasHandlers = new Set<(sas: string) => void>();
   private trackHandlers = new Set<(stream: MediaStream) => void>();
+  private screenChunkHandlers = new Set<(chunk: Uint8Array) => void>();
+  private screenStopHandlers = new Set<(reason: ScreenStoppedReason) => void>();
+  private screenStateHandlers = new Set<(s: { secureDesktop: boolean; locked: boolean }) => void>();
+  private permissionHandlers = new Set<(p: PermissionEvent) => void>();
+  private controlStopHandlers = new Set<(reason: string) => void>();
+  private screenChannel?: RTCDataChannel;
+  private inputChannel?: RTCDataChannel;
+  private lastKeyframeRequest = 0;
 
   constructor(private readonly opts: AgentClientOptions) {
     this.newId = opts.newId ?? randomId;
@@ -165,6 +180,29 @@ export class AgentClient {
   onTrack(cb: (stream: MediaStream) => void): Unsubscribe {
     this.trackHandlers.add(cb);
     return () => void this.trackHandlers.delete(cb);
+  }
+  /** Raw binary messages of the `screen` channel (feed them to a ScreenDecoder). */
+  onScreenChunk(cb: (chunk: Uint8Array) => void): Unsubscribe {
+    this.screenChunkHandlers.add(cb);
+    return () => void this.screenChunkHandlers.delete(cb);
+  }
+  onScreenStopped(cb: (reason: ScreenStoppedReason) => void): Unsubscribe {
+    this.screenStopHandlers.add(cb);
+    return () => void this.screenStopHandlers.delete(cb);
+  }
+  /** The UAC prompt or lock screen is (not) showing; it cannot be captured or controlled while it is. */
+  onScreenState(cb: (s: { secureDesktop: boolean; locked: boolean }) => void): Unsubscribe {
+    this.screenStateHandlers.add(cb);
+    return () => void this.screenStateHandlers.delete(cb);
+  }
+  /** macOS: the employee has to allow Screen Recording or Accessibility. */
+  onPermission(cb: (p: PermissionEvent) => void): Unsubscribe {
+    this.permissionHandlers.add(cb);
+    return () => void this.permissionHandlers.delete(cb);
+  }
+  onControlStopped(cb: (reason: string) => void): Unsubscribe {
+    this.controlStopHandlers.add(cb);
+    return () => void this.controlStopHandlers.delete(cb);
   }
   onSas(cb: (sas: string) => void): Unsubscribe {
     this.sasHandlers.add(cb);
@@ -307,6 +345,8 @@ export class AgentClient {
   private fail(code: ErrorCode, message: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.closeScreenChannel();
+    this.closeInputChannel();
     const err = new AgentError(code, message);
     this.helloWaiter?.reject(err);
     for (const p of [...this.pending.values()]) p.reject(err);
@@ -352,6 +392,20 @@ export class AgentClient {
         return;
       case "chat":
         for (const cb of this.chatHandlers) cb(ev.text);
+        return;
+      case "screen.stopped":
+        this.closeScreenChannel();
+        for (const cb of this.screenStopHandlers) cb(ev.reason);
+        return;
+      case "screen.state":
+        for (const cb of this.screenStateHandlers) cb({ secureDesktop: ev.secureDesktop, locked: ev.locked });
+        return;
+      case "permission":
+        for (const cb of this.permissionHandlers) cb(ev);
+        return;
+      case "control.stopped":
+        this.closeInputChannel();
+        for (const cb of this.controlStopHandlers) cb(ev.reason);
         return;
       default:
         break;
@@ -405,6 +459,155 @@ export class AgentClient {
 
   private isErrorFor(ev: CtlEvent, id?: string, transferId?: string): ev is Extract<CtlEvent, { t: "error" }> {
     return ev.t === "error" && ((id !== undefined && ev.id === id) || (transferId !== undefined && ev.transferId === transferId));
+  }
+
+  // ------------------------------------------------- screen and control
+  private closeScreenChannel(): void {
+    try {
+      this.screenChannel?.close();
+    } catch {
+      /* already closed */
+    }
+    this.screenChannel = undefined;
+  }
+  private closeInputChannel(): void {
+    try {
+      this.inputChannel?.close();
+    } catch {
+      /* already closed */
+    }
+    this.inputChannel = undefined;
+  }
+
+  async screenDisplays(timeoutMs = 10_000): Promise<ScreenDisplay[]> {
+    const id = this.newId();
+    return this.request<ScreenDisplay[]>(
+      id,
+      { t: "screen.displays", id },
+      (ev, resolve, reject) => {
+        if (ev.t === "screen.displays" && ev.id === id) return resolve(ev.displays), true;
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      timeoutMs,
+    );
+  }
+
+  /**
+   * Starts the screen view: asks the agent, and once it says `screen.started` creates the `screen` channel (the
+   * console creates it, design 3.4). Resolves when the channel is open. Frames arrive through `onScreenChunk`.
+   */
+  async startScreen(opts: { display?: number; maxFps?: number; maxWidth?: number; codecs?: Array<"h264" | "jpeg">; timeoutMs?: number } = {}): Promise<ScreenStarted> {
+    const id = this.newId();
+    const started = await this.request<ScreenStarted>(
+      id,
+      { t: "screen.start", id, display: opts.display ?? 0, maxFps: opts.maxFps ?? LIMITS.screenDefaultFps, maxWidth: opts.maxWidth ?? LIMITS.screenDefaultWidth, codecs: opts.codecs ?? ["h264", "jpeg"] },
+      (ev, resolve, reject) => {
+        if (ev.t === "screen.started" && ev.id === id) return resolve(ev), true;
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      opts.timeoutMs ?? 20_000,
+    );
+    const pc = this.pc;
+    if (!pc || this.closed) throw new AgentError("session_ended", "Closed");
+    this.closeScreenChannel();
+    const ch = pc.createDataChannel("screen", { ordered: true });
+    ch.binaryType = "arraybuffer";
+    ch.onmessage = (e) => {
+      if (typeof e.data === "string") return;
+      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data.slice(0)) : ArrayBuffer.isView(e.data) ? new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice() : undefined;
+      if (bytes) for (const cb of this.screenChunkHandlers) cb(bytes);
+    };
+    this.screenChannel = ch;
+    if (ch.readyState !== "open") {
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new AgentError("timeout", "The screen channel did not open")), opts.timeoutMs ?? 20_000);
+        ch.onopen = () => (clearTimeout(t), resolve());
+        ch.onclose = () => (clearTimeout(t), reject(new AgentError("session_ended", "The screen channel closed")));
+      });
+    }
+    return started;
+  }
+
+  stopScreen(): void {
+    const id = this.newId();
+    try {
+      this.sendCtl({ t: "screen.stop", id });
+    } catch {
+      /* already closed */
+    }
+    this.closeScreenChannel();
+  }
+
+  /** Asks for a new full picture. At most one request per 500 ms leaves this client (design review L4). */
+  requestKeyframe(now: number = Date.now()): boolean {
+    if (now - this.lastKeyframeRequest < 500) return false;
+    this.lastKeyframeRequest = now;
+    try {
+      this.sendCtl({ t: "screen.keyframe" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  setScreenQuality(maxFps: number, maxWidth: number): void {
+    this.sendCtl({ t: "screen.quality", maxFps, maxWidth });
+  }
+
+  /** Asks to control the screen; opens the `input` channel once the agent confirms. Needs the screen view first. */
+  async startControl(timeoutMs = 20_000): Promise<void> {
+    const id = this.newId();
+    await this.request<void>(
+      id,
+      { t: "control.start", id },
+      (ev, resolve, reject) => {
+        if (ev.t === "control.started" && ev.id === id) return resolve(), true;
+        if (this.isErrorFor(ev, id)) return reject(new AgentError(ev.code, ev.message)), true;
+        return false;
+      },
+      timeoutMs,
+    );
+    const pc = this.pc;
+    if (!pc || this.closed) throw new AgentError("session_ended", "Closed");
+    this.closeInputChannel();
+    const ch = pc.createDataChannel("input", { ordered: true });
+    this.inputChannel = ch;
+    if (ch.readyState !== "open") {
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new AgentError("timeout", "The input channel did not open")), timeoutMs);
+        ch.onopen = () => (clearTimeout(t), resolve());
+        ch.onclose = () => (clearTimeout(t), reject(new AgentError("session_ended", "The input channel closed")));
+      });
+    }
+  }
+
+  stopControl(): void {
+    try {
+      this.sendCtl({ t: "control.stop", id: this.newId() });
+    } catch {
+      /* already closed */
+    }
+    this.closeInputChannel();
+  }
+
+  get controlOpen(): boolean {
+    return this.inputChannel?.readyState === "open";
+  }
+
+  /**
+   * Sends one input event. It is checked here with the same schema the agent uses; false when it is refused or
+   * there is no open `input` channel. Mouse moves are dropped (not queued) when the channel is backed up.
+   */
+  sendInput(event: InputEvent): boolean {
+    const ch = this.inputChannel;
+    if (!ch || ch.readyState !== "open") return false;
+    const n = normalizeInput(event);
+    if (!n.ok) return false;
+    if (n.value.kind === "mouse_move" && ch.bufferedAmount > 64 * 1024) return false;
+    ch.send(JSON.stringify(n.value));
+    return true;
   }
 
   // --------------------------------------------------------- operations
@@ -622,8 +825,9 @@ export class AgentClient {
     channel.onmessage = (e) => {
       const d = e.data as unknown;
       let chunk: Uint8Array | undefined;
-      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d);
-      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      // Copy on arrival: the channel may reuse the delivered buffer while the chunk waits in a queue (review L3).
+      if (d instanceof ArrayBuffer) chunk = new Uint8Array(d.slice(0));
+      else if (ArrayBuffer.isView(d)) chunk = new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice();
       if (!chunk) return;
       if (!sink.buffer) {
         // Before file.pull.offer: keep it, but never more than a sane amount.

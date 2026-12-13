@@ -55,6 +55,12 @@ describe("effectiveCaps", () => {
     expect(effectiveCaps(p(ALL, ALL, true), "web")).toEqual(["view", "chat"]);
     expect(effectiveCaps(p(["view", "chat"], ALL, true), "agent")).toEqual(["chat"]);
     expect(effectiveCaps(p(ALL, ["chat"], true), "agent")).toEqual(["chat"]);
+    // a protocol 3 agent can show the screen and take input; SAS gates both
+    const v3 = { kind: "agent" as const, protocol: 3 };
+    const all = ["view", "control", "chat", "sysinfo", "shell", "files_push", "files_pull"] as const;
+    expect(effectiveCaps(p([...all], [...all], true), v3)).toEqual(["view", "control", "chat", "sysinfo", "shell", "files_push", "files_pull"]);
+    expect(effectiveCaps(p([...all], [...all], false), v3)).toEqual(["chat"]);
+    expect(effectiveCaps(p([...all], [...all], true), { kind: "agent", protocol: 2 })).toEqual(["chat", "sysinfo", "shell", "files_push", "files_pull"]);
     expect(effectiveCaps(p(ALL, [], true), "agent")).toEqual([]);
   });
   it("removes SAS-gated capabilities until the SAS is confirmed", () => {

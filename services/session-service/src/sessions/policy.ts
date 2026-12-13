@@ -5,7 +5,7 @@ import {
   type Participant,
   type UserRole,
 } from "@t-assistance/protocol";
-import { ENDPOINT_CAPABILITIES, intersect, roleCaps } from "../auth/roles.js";
+import { endpointCaps, intersect, roleCaps } from "../auth/roles.js";
 
 /**
  * ceiling(owner) = roleCaps(owner)
@@ -25,10 +25,12 @@ export function ceilingFor(
 /** effective = ceiling ∩ consent ∩ endpointCaps, minus SAS-gated capabilities unless the SAS is confirmed. */
 export function effectiveCaps(
   p: Pick<Participant, "ceiling" | "consent" | "sasConfirmed">,
-  endpointKind: EndpointKind,
+  endpoint: EndpointKind | { kind: EndpointKind; protocol?: number },
 ): Capability[] {
-  const base = intersect(p.ceiling, p.consent, ENDPOINT_CAPABILITIES[endpointKind]);
-  return p.sasConfirmed ? base : base.filter((c) => !sasGatedFor(endpointKind, 2).includes(c));
+  // A protocol 3 agent can also show the screen and take input; a bare kind means protocol 2.
+  const ep = typeof endpoint === "string" ? { kind: endpoint } : endpoint;
+  const base = intersect(p.ceiling, p.consent, endpointCaps(ep));
+  return p.sasConfirmed ? base : base.filter((c) => !sasGatedFor(ep.kind, (ep as { protocol?: number }).protocol ?? 2).includes(c));
 }
 
 export interface CeilingInput {
