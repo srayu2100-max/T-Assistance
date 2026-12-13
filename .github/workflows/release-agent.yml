@@ -37,15 +37,28 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y zip xz-utils
       - run: npm ci
       - run: npm run package:agent
+      # The employee downloads (design v2-ways-to-help): Talio's Worker streams these with a one-time token added. The Windows launcher is
+      # cross-built here; variable TASSIST_FUNCTION_URL (repository variables) is the https address of the talio-tassist function.
+      - name: Build the Windows launcher
+        run: |
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          cargo build --release --locked --manifest-path agents/launcher/Cargo.toml --target x86_64-pc-windows-gnu
+      # Review M1: a DLL the exe imports statically is loaded before main, from the downloaded file's own folder first. Only KnownDLLs and API sets are allowed.
+      - name: Check the launcher's DLL imports
+        run: node scripts/check-pe-imports.mjs agents/launcher/target/x86_64-pc-windows-gnu/release/ta-launch.exe
+      - name: Support packages (parts and per-release numbers)
+        run: npm run package:agent -- --variant support --server-url "${{ vars.TASSIST_FUNCTION_URL }}" --launcher agents/launcher/target/x86_64-pc-windows-gnu/release/ta-launch.exe --out dist-support
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist-packages/*.zip dist-packages/manifest.json \
+            dist-support/support-*.part* dist-support/support-*.cd dist-support/support-*.end dist-support/mac.meta.json dist-support/win.meta.json \
             --prerelease \
             --title "T-Assistance Agent ${GITHUB_REF_NAME#v} (unsigned test build)" \
-            --notes "Unsigned agent for staff computers. Windows: win-x64 zip. Mac: mac-arm64 (Apple chip) or mac-x64 (Intel) zip. Unzip, set your company key in agent.config.json, then run the launcher. First run: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
+            --notes "Unsigned agent for staff computers. Windows: win-x64 zip. Mac: one universal zip. Unzip, set your company key in agent.config.json, then run the launcher. First run: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
       - uses: actions/upload-artifact@v4
         with:
           name: agent-packages

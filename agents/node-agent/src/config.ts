@@ -17,7 +17,11 @@ export interface AgentConfig {
   serverUrl: string;
   /** `ws` (T-Assistance's own service) or `talio` (the talio-tassist function). */
   transport: "ws" | "talio";
-  /** The company's tenant key; required with the talio transport. */
+  /**
+   * The company's tenant key. With the talio transport it is optional (a downloaded support app has none baked in: it joins with its
+   * one-time link, then remembers the company in state.json; design v2-ways-to-help D-W6). Without it and without a saved
+   * tenant, the code prompt cannot be used and the agent points to /help.
+   */
   tenant?: string;
   requireSas: boolean;
   maxFileBytes: number;
@@ -130,8 +134,10 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
   if (!transport) throw new ConfigError('transport must be "ws" or "talio"');
   let tenant: string | undefined;
   if (transport === "talio") {
-    if (typeof file.tenant !== "string" || !/^[A-Za-z2-7]{16}$/.test(file.tenant)) throw new ConfigError("tenant must be the company's 16 character key when transport is talio");
-    tenant = file.tenant;
+    if (file.tenant !== undefined) {
+      if (typeof file.tenant !== "string" || !/^[A-Za-z2-7]{16}$/.test(file.tenant)) throw new ConfigError("tenant must be the company's 16 character key when it is set");
+      tenant = file.tenant;
+    }
   } else if (file.tenant !== undefined) throw new ConfigError("tenant is only used with transport talio");
   return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir, helperPath };
 }

@@ -345,7 +345,7 @@ describe("limits and audit names", () => {
       "device_key_verified", "device_key_pin_changed", "installer_created", "installer_revoked",
       "group_saved", "group_deleted", "grants_changed", "policy_changed",
       "help_requested", "queue_accepted", "queue_declined", "queue_transferred", "queue_expired",
-      "invitation_emailed", "invitation_copied", "audit_exported", "seal_test_sent",
+      "invitation_emailed", "invitation_copied", "audit_exported", "seal_test_sent", "help_lookup",
     ];
     for (const n of names) expect(AUDIT_EVENT_TYPES as readonly string[], n).toContain(n);
     expect(new Set(AUDIT_EVENT_TYPES).size).toBe(AUDIT_EVENT_TYPES.length);
@@ -472,5 +472,42 @@ describe("review L1 to L4 and info items", () => {
     expect(hours("08:00", "17:00")).toBe(true);
     expect(hours("17:00", "08:00")).toBe(false);
     expect(hours("08:00", "08:00")).toBe(false);
+  });
+});
+
+describe("help.lookup schemas (way 1)", () => {
+  it("accepts a code and a plain answer; refuses extra keys", async () => {
+    const { HelpLookupRequestSchema, HelpLookupResponseSchema } = await import("../src/index.js");
+    expect(HelpLookupRequestSchema.safeParse({ code: "482915736" }).success).toBe(true);
+    expect(HelpLookupRequestSchema.safeParse({ code: "482915736", tenant: "AAAAAAAAAAAAAAAA" }).success).toBe(false);
+    expect(HelpLookupRequestSchema.safeParse({ code: "" }).success).toBe(false);
+    const ok = { tenant: "AAAAAAAAAAAAAAAA", company: "Riverside Hotel", technician: { displayName: "Somchai P.", account: "somchai.p" }, link: "k".repeat(43), linkExpiresAt: "2026-12-14T08:15:00.000Z" };
+    expect(HelpLookupResponseSchema.safeParse(ok).success).toBe(true);
+    expect(HelpLookupResponseSchema.safeParse({ ...ok, link: "short" }).success).toBe(false);
+    expect(HelpLookupResponseSchema.safeParse({ ...ok, token: "x" }).success).toBe(false);
+    expect(HelpLookupResponseSchema.safeParse({ ...ok, tenant: "short" }).success).toBe(false);
+  });
+  it("join: exactly one of code+tenant or link; the link answer and the link.status schemas", async () => {
+    const { TaJoinRequestSchema, TaJoinResponseSchema, LinkStatusResponseSchema, LinkStatusRequestSchema, SessionSchema } = await import("../src/index.js");
+    const common = { endpoint: { kind: "agent", platform: "windows" }, deviceKey: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) } };
+    const L = "k".repeat(43);
+    expect(TaJoinRequestSchema.safeParse({ ...common, code: "482915736", tenant: "AAAAAAAAAAAAAAAA", protocol: 2 }).success).toBe(true);
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L, protocol: 2 }).success).toBe(true);
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L, protocol: 3 }).success).toBe(true);
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L, protocol: 4 }).success).toBe(false);
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L, tenant: "AAAAAAAAAAAAAAAA", protocol: 2 }).success).toBe(false);   // no tenant with a link
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L, code: "482915736", protocol: 2 }).success).toBe(false);              // not both
+    expect(TaJoinRequestSchema.safeParse({ ...common, code: "482915736", protocol: 2 }).success).toBe(false);                         // a code needs its tenant
+    expect(TaJoinRequestSchema.safeParse({ ...common, link: L.slice(1), protocol: 2 }).success).toBe(false);
+    const res = { sessionId: "s1", endpointToken: "t", technician: { displayName: "Somchai P.", teams: [] }, requested: ["view"], protocol: 2, pollUrl: "https://x.example/f" };
+    expect(TaJoinResponseSchema.safeParse({ ...res, tenant: "AAAAAAAAAAAAAAAA", company: "Riverside Hotel", awaitingStart: true }).success).toBe(true);
+    expect(TaJoinResponseSchema.safeParse(res).success).toBe(true);
+    expect(LinkStatusRequestSchema.safeParse({ link: L }).success).toBe(true);
+    expect(LinkStatusResponseSchema.safeParse({ valid: true, company: "Riverside Hotel", technicianName: "Somchai P.", expiresAt: "2026-12-14T09:00:00.000Z" }).success).toBe(true);
+    expect(LinkStatusResponseSchema.safeParse({ valid: false, company: "x", technicianName: "y", expiresAt: "z" }).success).toBe(false);
+    const sess = { id: "s", status: "waiting_for_consent", ownerParticipantId: "p", participants: [], requested: ["view"], createdAt: "2026-12-14T08:00:00.000Z", expiresAt: "2026-12-14T09:00:00.000Z" };
+    expect(SessionSchema.safeParse(sess).success).toBe(true);   // old snapshots still parse
+    expect(SessionSchema.safeParse({ ...sess, joinedVia: "link", awaitingStart: true, link: { state: "used", expiresAt: "2026-12-14T09:00:00.000Z", count: 2 } }).success).toBe(true);
+    expect(SessionSchema.safeParse({ ...sess, link: { state: "sent", expiresAt: "x", count: 6 } }).success).toBe(false);
   });
 });

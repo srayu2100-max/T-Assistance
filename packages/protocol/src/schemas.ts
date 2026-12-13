@@ -147,6 +147,10 @@ export const SessionSchema = so({
   kind: z.enum(["attended", "unattended"]).optional(),
   assetId: id().optional(),
   presence: z.enum(["present", "nobody", "unknown"]).optional(),
+  /** Ways to help (W1b): how the computer joined, whether the technician's Start is awaited, and the state of the join link. */
+  joinedVia: z.enum(["code", "link", "web"]).optional(),
+  awaitingStart: z.boolean().optional(),
+  link: so({ state: z.enum(["sent", "opened", "used", "expired", "revoked"]), expiresAt: iso(), count: z.number().int().min(0).max(LIMITS.linksPerSession) }).optional(),
 });
 
 export const InvitationTargetSchema = z.discriminatedUnion("kind", [

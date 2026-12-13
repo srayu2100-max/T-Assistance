@@ -3,10 +3,10 @@
 // device key, docs/t-assistance-integration.md D4). Message types and the session logic do not change.
 import { webcrypto } from "node:crypto";
 import WebSocket from "ws";
-import { LIMITS, parseJsonText, parseServerToClient, type ClientToServer, type ServerToClient } from "@t-assistance/protocol";
+import { LIMITS, PROTOCOL_VERSION, parseJsonText, parseServerToClient, type ClientToServer, type ServerToClient } from "@t-assistance/protocol";
 import { signalUrl, type AgentConfig } from "./config.js";
 
-export interface JoinOutcome { status: number; body: { sessionId?: unknown; endpointToken?: unknown } | null }
+export interface JoinOutcome { status: number; body: { sessionId?: unknown; endpointToken?: unknown; tenant?: unknown; company?: unknown; technician?: unknown; awaitingStart?: unknown } | null }
 export interface LinkHandlers {
   onMessage(m: ServerToClient): void;
   onInvalid(): void;
@@ -85,7 +85,7 @@ export class TalioTransport implements SignalTransport {
   constructor(private readonly config: AgentConfig, private readonly key: () => CryptoKey | undefined, private readonly fetchFn: typeof fetch = fetch) {}
   setSession(sessionId: string, token: string): void { this.sessionId = sessionId; this.token = token; }
   async join(body: Record<string, unknown>): Promise<JoinOutcome> {
-    const res = await this.fetchFn(`${this.config.serverUrl}/join`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, tenant: this.config.tenant, protocol: 2 }), redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const res = await this.fetchFn(`${this.config.serverUrl}/join`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify("link" in body ? { ...body, protocol: PROTOCOL_VERSION } : { ...body, tenant: body.tenant ?? this.config.tenant, protocol: PROTOCOL_VERSION }), redirect: "error", signal: AbortSignal.timeout(15_000) });
     return { status: res.status, body: res.ok ? ((await res.json().catch(() => null)) as JoinOutcome["body"]) : null };
   }
   /** One proven request. The counter only ever grows, also across retries (the server refuses a repeat). */

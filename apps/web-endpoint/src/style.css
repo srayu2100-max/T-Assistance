@@ -3,7 +3,8 @@ body { margin: 0; font-family: Inter, system-ui, sans-serif; color: #0f172a; bac
 h1 { font-size: 24px; }
 .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 16px 0; }
 button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
-button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+button.primary { background: #0e7490; color: #fff; border-color: #0e7490; }
+button.primary:hover, a.btn.primary:hover { background: #155e75; border-color: #155e75; }
 button.danger { background: #dc2626; color: #fff; border-color: #dc2626; }
 input[type=text] { font: inherit; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
 .muted { color: #64748b; }
@@ -13,3 +14,12 @@ input[type=text] { font: inherit; padding: 8px; border: 1px solid #cbd5e1; borde
 #banner.on { display: flex; }
 #banner span { flex: 1; }
 #chatlog { min-height: 80px; max-height: 240px; overflow: auto; }
+.brand { color: #0e7490; font-weight: 800; letter-spacing: .02em; font-size: 14px; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; }
+a.btn { display: inline-block; font: inherit; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 8px; border: 1px solid #0e7490; color: #0e7490; background: #fff; }
+a.btn.primary { background: #0e7490; color: #fff; }
+a { color: #0e7490; }
+h2 { font-size: 18px; margin: 0 0 8px; }
+#found .sas { font-size: 22px; letter-spacing: 2px; }
+input[type=text]:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #0e7490; outline-offset: 2px; }
+@media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e2e8f0; } .card { background: #111a2e; border-color: #334155; } button, a.btn { background: #111a2e; color: #e2e8f0; } a.btn.primary, button.primary { background: #0e7490; color: #fff; } input[type=text] { background: #0b1220; color: #e2e8f0; border-color: #475569; } .muted { color: #94a3b8; } .brand, a { color: #67e8f9; } a.btn { border-color: #67e8f9; } a.btn.primary { border-color: #0e7490; color: #fff; } }

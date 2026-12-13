@@ -163,6 +163,11 @@ export interface Session {
   assetId?: string;
   /** Protocol 3: whether someone was at the computer when the session started. */
   presence?: "present" | "nobody" | "unknown";
+  /** Ways to help (design v2-ways-to-help.md 3.1). Absent on old snapshots; endpoints never receive `link`. */
+  joinedVia?: "code" | "link" | "web";
+  /** True after a link join until the technician clicks Start (D-W7). */
+  awaitingStart?: boolean;
+  link?: { state: "sent" | "opened" | "used" | "expired" | "revoked"; expiresAt: string; count: number };
 }
 
 export type InvitationTarget = { kind: "user"; userId: string } | { kind: "team"; team: string };
@@ -701,4 +706,5 @@ export * from "./talio.js";
 export * from "./screen.js";
 export * from "./device.js";
 export * from "./invite-text.js";
+export * from "./download.js";
 export * from "./paging.js";

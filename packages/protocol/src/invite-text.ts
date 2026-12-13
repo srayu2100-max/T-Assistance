@@ -5,15 +5,16 @@ import { sanitizeForDisplay } from "./sanitize.js";
  * One template, shared by Talio's function (which mails it) and the page (which copies it), so both produce the same
  * text. Pure: no I/O, no clock, no locale lookups.
  *
- * SHORT on purpose: the code and the join link, then 4 install steps. Download links are Talio's own
- * (`talioenterprisesuite.cloud/download/...`), never GitHub, and the join link must be on the Talio host too.
- * Nothing in the text grants access: the code only lets the employee join. The join link carries the tenant but never
- * the code, so a forwarded link alone does nothing.
+ * SHORT on purpose (docs/design/v2-ways-to-help.md section 5): the code, ONE button line and 3 steps. The button is the
+ * only link: `HELP_URL`, a page on the Talio host that asks for the code and offers the download. The text lists no
+ * download links and carries no company key. Nothing in the text grants access: the code only lets the employee join.
  */
 
 /** The only host the join link may use (a subdomain of it is accepted). */
 export const INVITE_HOST = "talioenterprisesuite.cloud";
-/** The download links in every invitation. Fixed here, never taken from a setting. */
+/** The one link in the code e-mail: the short help page. The code is typed there; it is never part of an address. */
+export const HELP_URL = `https://${INVITE_HOST}/help`;
+/** @deprecated No text lists download links any more (one "Download support app" button). Kept for the Downloads page only. */
 export const INVITE_DOWNLOADS = {
   windows: `https://${INVITE_HOST}/download/agent-windows`,
   mac: `https://${INVITE_HOST}/download/agent-mac`,
@@ -36,8 +37,6 @@ export interface InviteInput {
   expiresAt: string;
   /** IANA time zone of the company, for the expiry line. */
   timeZone: string;
-  /** `https://talioenterprisesuite.cloud/help.html#t=<tenant>`; must be on the Talio host and must not contain the code. */
-  joinUrl: string;
 }
 
 export class InviteTextError extends Error {}
@@ -72,56 +71,16 @@ export function formatInviteExpiry(iso: string, timeZone: string): string {
   }
 }
 
-function decodeAll(v: string): string {
-  let cur = v;
-  for (let i = 0; i < 3; i++) {
-    try {
-      const next = decodeURIComponent(cur);
-      if (next === cur) break;
-      cur = next;
-    } catch {
-      break;
-    }
-  }
-  return cur;
-}
-
-/** True when the code appears in the text as nine digits, grouped, or split by common separators or URL escapes. */
-function containsCode(text: string, code: string): boolean {
-  const decoded = decodeAll(text);
-  const joined = decoded.replace(/(?<=\d)[\s\-._+/,:;](?=\d)/g, "");
-  return joined.includes(code) || decoded.includes(code);
-}
-
-/** The join link: https, on the Talio host, no credentials or port, no code in any form. */
-function safeJoinUrl(u: string, code: string): string {
-  let url: URL;
-  try {
-    url = new URL(u);
-  } catch {
-    throw new InviteTextError("joinUrl is not a URL");
-  }
-  if (url.protocol !== "https:") throw new InviteTextError("joinUrl must be https");
-  if (/[\s<>"]/.test(u) || u.length > 500) throw new InviteTextError("joinUrl is not acceptable");
-  if (url.username || url.password || url.port) throw new InviteTextError("joinUrl is not acceptable");
-  const host = url.hostname.toLowerCase();
-  if (host !== INVITE_HOST && !host.endsWith(`.${INVITE_HOST}`)) throw new InviteTextError("joinUrl must be on the Talio site");
-  if (containsCode(u, code)) throw new InviteTextError("joinUrl must not contain the code");
-  return url.toString();
-}
-
 interface Strings {
   subject: (company: string) => string;
   intro: (name: string, account: string, company: string) => string;
   codeLabel: string;
   expiresLabel: string;
   /** Button label in Talio's mail frame: 2-40 chars, no colon. */
-  joinButton: string;
-  stepsTitle: string;
+  button: string;
   step1: string;
   step2: string;
   step3: string;
-  step4: string;
   safety: string;
 }
 
@@ -131,12 +90,10 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) from IT would like to help you with your computer.`,
     codeLabel: "Your help code",
     expiresLabel: "Valid until",
-    joinButton: "Join and type the code",
-    stepsTitle: "How to join:",
-    step1: "1. Download T-Assistance Agent:",
-    step2: "2. Install it and open it.",
-    step3: "3. Open the join link above and type the help code.",
-    step4: "4. Check the technician's name on the screen before you allow anything.",
+    button: "Download support app",
+    step1: "1. Click Download support app and type your help code.",
+    step2: "2. Open the downloaded file. First time only: Windows, More info › Run anyway. Mac, System Settings › Privacy & Security › Open Anyway.",
+    step3: "3. Check the technician's name, then type the security code they read to you.",
     safety: "IT will never ask you to install other remote tools. If you did not expect this, do not continue and call IT.",
   },
   th: {
@@ -144,12 +101,10 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) จากฝ่ายไอทีต้องการช่วยแก้ปัญหาคอมพิวเตอร์ของคุณ`,
     codeLabel: "รหัสขอความช่วยเหลือของคุณ",
     expiresLabel: "ใช้ได้ถึง",
-    joinButton: "เข้าร่วมแล้วพิมพ์รหัส",
-    stepsTitle: "วิธีเข้าร่วม:",
-    step1: "1. ดาวน์โหลด T-Assistance Agent:",
-    step2: "2. ติดตั้งและเปิดโปรแกรม",
-    step3: "3. เปิดลิงก์เข้าร่วมด้านบน แล้วพิมพ์รหัส",
-    step4: "4. ตรวจสอบชื่อช่างเทคนิคบนหน้าจอก่อนอนุญาตสิ่งใด",
+    button: "ดาวน์โหลดแอปช่วยเหลือ",
+    step1: "1. กด ดาวน์โหลดแอปช่วยเหลือ แล้วพิมพ์รหัสขอความช่วยเหลือ",
+    step2: "2. เปิดไฟล์ที่ดาวน์โหลด เฉพาะครั้งแรก: Windows กด More info › Run anyway, Mac เปิด System Settings › Privacy & Security › Open Anyway",
+    step3: "3. ตรวจสอบชื่อช่างเทคนิค แล้วพิมพ์รหัสความปลอดภัยที่เขาอ่านให้คุณฟัง",
     safety: "ฝ่ายไอทีจะไม่ขอให้คุณติดตั้งโปรแกรมควบคุมระยะไกลอื่น หากคุณไม่ได้คาดว่าจะมีการติดต่อนี้ อย่าดำเนินการต่อและโทรหาฝ่ายไอที",
   },
   lo: {
@@ -157,44 +112,30 @@ const STRINGS: Record<"en" | "th" | "lo", Strings> = {
     intro: (name, account, company) => `${name} (${account}, ${company}) ຈາກຝ່າຍໄອທີ ຕ້ອງການຊ່ວຍແກ້ໄຂບັນຫາຄອມພິວເຕີຂອງທ່ານ`,
     codeLabel: "ລະຫັດຂໍຄວາມຊ່ວຍເຫຼືອຂອງທ່ານ",
     expiresLabel: "ໃຊ້ໄດ້ເຖິງ",
-    joinButton: "ເຂົ້າຮ່ວມ ແລ້ວພິມລະຫັດ",
-    stepsTitle: "ວິທີເຂົ້າຮ່ວມ:",
-    step1: "1. ດາວໂຫຼດ T-Assistance Agent:",
-    step2: "2. ຕິດຕັ້ງ ແລ້ວເປີດໂປຣແກຣມ",
-    step3: "3. ເປີດລິ້ງເຂົ້າຮ່ວມຂ້າງເທິງ ແລ້ວພິມລະຫັດ",
-    step4: "4. ກວດຊື່ຊ່າງເທັກນິກໃນໜ້າຈໍ ກ່ອນອະນຸຍາດສິ່ງໃດ",
+    button: "ດາວໂຫຼດແອັບຊ່ວຍເຫຼືອ",
+    step1: "1. ກົດ ດາວໂຫຼດແອັບຊ່ວຍເຫຼືອ ແລ້ວພິມລະຫັດຂໍຄວາມຊ່ວຍເຫຼືອ",
+    step2: "2. ເປີດໄຟລ໌ທີ່ດາວໂຫຼດ ສະເພາະຄັ້ງທຳອິດ: Windows ກົດ More info › Run anyway, Mac ເປີດ System Settings › Privacy & Security › Open Anyway",
+    step3: "3. ກວດຊື່ຊ່າງເທັກນິກ ແລ້ວພິມລະຫັດຄວາມປອດໄພທີ່ເຂົາອ່ານໃຫ້ທ່ານຟັງ",
     safety: "ຝ່າຍໄອທີຈະບໍ່ຂໍໃຫ້ທ່ານຕິດຕັ້ງໂປຣແກຣມຄວບຄຸມທາງໄກອື່ນ. ຖ້າທ່ານບໍ່ໄດ້ຄາດວ່າຈະມີການຕິດຕໍ່ນີ້ ຢ່າດຳເນີນການຕໍ່ ແລະ ໂທຫາຝ່າຍໄອທີ",
   },
 };
 
-function one(
-  s: Strings,
-  f: { name: string; account: string; company: string; code: string; expiry: string; join: string },
-): string {
-  // Every item is its own paragraph (blank line between), so Talio's mail frame shows the join line as a button.
+function one(s: Strings, f: { name: string; account: string; company: string; code: string; expiry: string }): string {
+  // Every item is its own paragraph (blank line between), so Talio's mail frame shows the code in its large box and the
+  // button line as the one button. The only URL is HELP_URL.
   return [
     s.intro(f.name, f.account, f.company),
     `${s.codeLabel}: ${f.code}`,
     `${s.expiresLabel}: ${f.expiry}`,
-    `${s.joinButton}: ${f.join}`,
-    [
-      s.stepsTitle,
-      s.step1,
-      `   Windows: ${INVITE_DOWNLOADS.windows}`,
-      `   Mac (Apple): ${INVITE_DOWNLOADS.mac}`,
-      `   Mac (Intel): ${INVITE_DOWNLOADS.macIntel}`,
-      s.step2,
-      s.step3,
-      s.step4,
-    ].join("\n"),
+    `${s.button}: ${HELP_URL}`,
+    [s.step1, s.step2, s.step3].join("\n"),
     s.safety,
   ].join("\n\n");
 }
 
-/** Every value is sanitised and the join link is checked, so a technician's name can never break out of the text. */
+/** Every value is sanitised, so a technician's name can never break out of the text. */
 export function buildInviteText(input: InviteInput): { subject: string; text: string } {
-  const code = input.code;
-  const grouped = groupCode(code);
+  const grouped = groupCode(input.code);
   const clean = (v: string, max: number): string => sanitizeForDisplay(v, max).replace(/\s+/g, " ").trim();
   const f = {
     name: clean(input.technicianName, 100),
@@ -202,7 +143,6 @@ export function buildInviteText(input: InviteInput): { subject: string; text: st
     company: clean(input.company, 100),
     code: grouped,
     expiry: formatInviteExpiry(input.expiresAt, input.timeZone),
-    join: safeJoinUrl(input.joinUrl, code),
   };
   if (!f.name || !f.account || !f.company) throw new InviteTextError("technician name, account and company are required");
   const first = input.lang === "la" ? "lo" : input.lang;

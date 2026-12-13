@@ -6,6 +6,7 @@ import { ConfigError, chooseConfigFile, loadAgentConfig, resolveHelperPath } fro
 import { LocalLog, defaultLogDir } from "./locallog.js";
 import { privilegeProblem } from "./privilege.js";
 import { AgentSession } from "./session.js";
+import { bundleResourcesDir, pendingNameFromEnv, TicketStore, userDataDir } from "./ticket.js";
 import { TerminalUi } from "./ui/terminal.js";
 
 function fatal(msg: string): never {
@@ -21,9 +22,10 @@ async function main(): Promise<void> {
   // 2. Configuration. Strict is the default: the file IT installed next to the agent is the only source.
   // Nothing the employee's environment says (NODE_ENV, TASSIST_SERVER_URL, a file path) changes that;
   // only an explicit development run (TASSIST_DEV=1, loopback server only) may use --config.
+  const bundledConfig = join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json");
   let file: string;
   try {
-    file = chooseConfigFile(process.argv, process.env, join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json"));
+    file = chooseConfigFile(process.argv, process.env, bundledConfig);
   } catch (err) {
     fatal(err instanceof ConfigError ? err.message : String(err));
   }
@@ -41,7 +43,11 @@ async function main(): Promise<void> {
   const log = new LocalLog(defaultLogDir({ home }));
   const ui = new TerminalUi();
   if (config.dev) ui.notify({ kind: "warning", text: "DEVELOPMENT MODE: this agent only talks to a server on this computer. Employees must not run it like this." });
-  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, helperPath: resolveHelperPath(config, file), extraForbiddenDirs: [dirname(file)] });
+  // The download's one-time join ticket (design v2-ways-to-help D-W6): join.json inside the Mac bundle, or pending-join.json written by the
+  // Windows launcher. Only the Talio transport uses it; the file can never change a setting.
+  const userDir = userDataDir({ home });
+  const ticket = config.transport === "talio" ? new TicketStore({ resourcesDir: bundleResourcesDir(bundledConfig), userDir, ...(pendingNameFromEnv() ? { pendingName: pendingNameFromEnv()! } : {}), note: (what) => log.append({ type: "join_ticket_note", detail: { what } }) }) : undefined;
+  const session = new AgentSession({ config, ui, home, log, rtc: RTCPeerConnection, helperPath: resolveHelperPath(config, file), extraForbiddenDirs: [...new Set([dirname(file), dirname(bundledConfig), userDir])], ...(ticket ? { ticket } : {}) });
 
   // Ctrl+C, closing the window (SIGHUP) and `end` all take the same path.
   let signalled = false;
