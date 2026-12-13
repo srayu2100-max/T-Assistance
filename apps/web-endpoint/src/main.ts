@@ -259,10 +259,11 @@ async function openLink(link: string): Promise<void> {
 
 // ?c=<9 digits> fills the box and is removed from the address at once; the page never submits by itself (D-H9, item 72).
 if (st.mode === "code") {
-  const c = prefillFromSearch(location.search);
-  if (c) {
-    st.code = c;
-    const q = new URLSearchParams(location.search); q.delete("c");
+  const q = new URLSearchParams(location.search);
+  if (q.has("c")) {
+    const c = prefillFromSearch(location.search);   // only exactly 9 digits fill the box; whatever else was there is dropped all the same
+    if (c) st.code = c;
+    q.delete("c");
     try { history.replaceState(null, "", location.pathname + (q.size ? "?" + q.toString() : "") + location.hash); } catch { /* ignore */ }
   }
 }
