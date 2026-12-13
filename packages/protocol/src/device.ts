@@ -113,6 +113,8 @@ export const TaDeviceSessionAcceptResponseSchema = so({
   sessionId: id(),
   protocol: z.number().int(),
   pollUrl: z.string().url(),
+  /** The session's endpoint token (256 random bits, base64url), shown once. It is the bearer of `endpoint.poll|send|ice-servers`; every request is still signed with the device key. */
+  endpointToken: z.string().min(32).max(LIMITS.tokenChars),
 });
 export const DEVICE_REFUSE_REASONS = [
   "policy_denied",
@@ -122,6 +124,20 @@ export const DEVICE_REFUSE_REASONS = [
   "local_cap",
 ] as const;
 export const TaDeviceSessionRefuseSchema = so({ sessionId: id(), reason: z.enum(DEVICE_REFUSE_REASONS) });
+
+/**
+ * The `enrol.json` an administrator hands to a computer next to the generic installer (design D4, D11): the enrolment token, the company's tenant key,
+ * the function URL and a snapshot of the installer's policy (what the agent copies into `agent.config.json` as the local cap). Nothing else is secret.
+ */
+export const EnrolFileSchema = so({
+  format: z.literal("tassist-enrol-v1"),
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  tenant: tenantKey,
+  url: z.string().url().max(300),
+  expiresAt: z.string().max(40),
+  policy: DevicePolicySchema.extend({ connection: z.enum(["always", "standby"]), removeOfflineDays: z.union([z.literal(90), z.null()]) }).strict(),
+});
+export type EnrolFile = z.infer<typeof EnrolFileSchema>;
 
 // ---------- request headers and signed strings (design D4) ----------
 export const DEVICE_HEADERS = { asset: "X-TA-Asset", counter: "X-TA-Counter", proof: "X-TA-Proof" } as const;

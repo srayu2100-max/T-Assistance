@@ -377,7 +377,7 @@ export const ClientToServerSchema: z.ZodType<ClientToServer> = z.discriminatedUn
   so({ type: z.literal("sas_reset"), participantId: id() }),
   OpAuthorizeSchema,
   OpResultSchema,
-  so({ type: z.literal("end") }),
+  so({ type: z.literal("end"), by: z.literal("person").optional() }),
   so({ type: z.literal("pong") }),
 ]) as unknown as z.ZodType<ClientToServer>;
 
