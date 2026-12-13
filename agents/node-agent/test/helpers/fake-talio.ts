@@ -135,7 +135,8 @@ export class FakeTalio {
   }
   /** Technician side: what the console would send to the endpoint (offer, commit_request, ice). */
   techSend(s: FakeSession, m: { type: "offer"; sdp: string } | { type: "commit_request" } | { type: "ice"; candidate: unknown }): void {
-    this.pushEndpoint(s, { ...m, from: s.participant.id });
+    const { to: _to, ...rest } = m as typeof m & { to?: string };
+    this.pushEndpoint(s, { ...rest, from: s.participant.id });
   }
   /** Technician side: take (and clear) what the endpoint sent to the console. */
   techInbox(s: FakeSession): any[] {

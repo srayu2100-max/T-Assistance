@@ -465,11 +465,25 @@ export class AgentSession {
         this.onSignalClosed(code);
       },
     };
-    this.link = await this.transport.connect(handlers);
+    this.connecting = true;
+    try {
+      this.link = await this.transport.connect(handlers);
+    } finally {
+      this.connecting = false;
+    }
+    // The first snapshot can be handled before `connect` returns (the Talio transport delivers it from inside); what it asked to send waits here.
+    for (const m of this.preLink.splice(0)) this.link.send(m);
   }
+  private connecting = false;
+  private readonly preLink: ClientToServer[] = [];
 
   private sendSignal(msg: ClientToServer): boolean {
-    return this.link ? this.link.send(msg) : false;
+    if (this.link) return this.link.send(msg);
+    if (this.connecting) {
+      this.preLink.push(msg);
+      return true;
+    }
+    return false;
   }
 
   private async onSignal(m: ServerToClient): Promise<void> {

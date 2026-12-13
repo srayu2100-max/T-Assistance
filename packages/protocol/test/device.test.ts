@@ -217,4 +217,30 @@ describe("M4 additions: the accept answer, enrol.json and the person's End", () 
     expect(ClientToServerSchema.safeParse({ type: "end", by: "person" }).success).toBe(true);
     expect(ClientToServerSchema.safeParse({ type: "end", by: "admin" }).success).toBe(false);
   });
+  it("enrol.json may carry the project's public anon key (for the Realtime doorbell), and only a plain token-like string", async () => {
+    const { EnrolFileSchema } = await import("../src/index.js");
+    const ok = { format: "tassist-enrol-v1", token: "B".repeat(43), tenant: "ABCDEFGHIJKLMNOP", url: "https://x.supabase.co/functions/v1/talio-tassist", expiresAt: "2026-12-20T00:00:00.000Z",
+      policy: { whenPresent: "ask", whenNobody: "senior", caps: ["view", "chat"], hours: null, maxMinutes: 60, requireReason: false, connection: "always", removeOfflineDays: 90 } };
+    expect(EnrolFileSchema.safeParse({ ...ok, anonKey: "eyJhbGciOi.test-anon_key.0123456789" }).success).toBe(true);
+    expect(EnrolFileSchema.safeParse({ ...ok, anonKey: "has space and \n" }).success).toBe(false);
+    expect(EnrolFileSchema.safeParse({ ...ok, anonKey: "short" }).success).toBe(false);
+  });
+  it("verifyDeviceCommit: true only for this key, session, participant and commitment; never throws", async () => {
+    const { verifyDeviceCommit } = await import("../src/index.js");
+    const { webcrypto } = await import("node:crypto");
+    const pair = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const j = (await webcrypto.subtle.exportKey("jwk", pair.publicKey)) as { x: string; y: string };
+    const jwk = { kty: "EC", crv: "P-256", x: j.x, y: j.y } as const;
+    const commitment = "e".repeat(64);
+    const sig = bytesToBase64Url(new Uint8Array(await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(deviceCommitMessage("s1", "p1", commitment)))));
+    expect(await verifyDeviceCommit(jwk, "s1", "p1", commitment, sig)).toBe(true);
+    expect(await verifyDeviceCommit(jwk, "s2", "p1", commitment, sig)).toBe(false);
+    expect(await verifyDeviceCommit(jwk, "s1", "p2", commitment, sig)).toBe(false);
+    expect(await verifyDeviceCommit(jwk, "s1", "p1", "f".repeat(64), sig)).toBe(false);
+    const other = (await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const oj = (await webcrypto.subtle.exportKey("jwk", other.publicKey)) as { x: string; y: string };
+    expect(await verifyDeviceCommit({ kty: "EC", crv: "P-256", x: oj.x, y: oj.y }, "s1", "p1", commitment, sig)).toBe(false);
+    expect(await verifyDeviceCommit(jwk, "s1", "p1", commitment, "not a signature")).toBe(false);
+    expect(await verifyDeviceCommit({ kty: "RSA" } as never, "s1", "p1", commitment, sig)).toBe(false);
+  });
 });
