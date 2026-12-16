@@ -25,12 +25,16 @@ on:
   pull_request:
     paths: ["agents/node-agent/**", "agents/helper/**", "packages/protocol/**", "scripts/**", ".github/workflows/release-agent.yml"]
 
+# Pull request jobs run third-party build code (npm ci, cargo build): they get a read-only token. Only the release job below may write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   unattended-windows:
     runs-on: windows-latest
+    env:
+      # WiX v4 and its Util extension at the same pinned version. v6 and later ask for an OSMF EULA acceptance; v4 does not.
+      WIX_VERSION: 4.0.5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,8 +43,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: cargo build --release --locked --manifest-path agents/Cargo.toml -p ta-helper
-      - run: dotnet tool install --global wix
-      - run: wix extension add --global WixToolset.Util.wixext
+      - run: dotnet tool install --global wix --version $env:WIX_VERSION
+      - run: wix extension add --global "WixToolset.Util.wixext/$env:WIX_VERSION"
       - name: Stage the agent (package, unzip, add the helper)
         shell: bash
         run: |
@@ -92,6 +96,8 @@ jobs:
   package:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

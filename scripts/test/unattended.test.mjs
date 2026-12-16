@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -95,5 +95,21 @@ describe("unattended macOS package", () => {
     expect(postinstall).toContain("bootstrap gui/$CONSOLE_UID");
     const sh = spawnSync("sh", ["-n"], { input: postinstall });
     expect(sh.status).toBe(0);
+  });
+});
+
+describe("release workflow (review H3, M5)", () => {
+  const wf = readFileSync(new URL("../../.github/workflows/release-agent.yml", import.meta.url), "utf8");
+  it("pins WiX and its extension to the same version", () => {
+    expect(wf).toMatch(/WIX_VERSION: \d+\.\d+\.\d+/);
+    expect(wf).toContain("dotnet tool install --global wix --version $env:WIX_VERSION");
+    expect(wf).toContain("WixToolset.Util.wixext/$env:WIX_VERSION");
+    expect(wf).not.toMatch(/install --global wix\s*$/m);
+  });
+  it("gives pull request jobs a read-only token and only the release job write access", () => {
+    expect(wf).toMatch(/^permissions:\n  contents: read$/m);
+    const idx = wf.indexOf("  package:");
+    expect(wf.slice(0, idx)).not.toContain("contents: write");
+    expect(wf.slice(idx)).toContain("contents: write");
   });
 });

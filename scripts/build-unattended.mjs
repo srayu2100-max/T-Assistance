@@ -2,7 +2,7 @@
 // Builds the unattended installers from a staged agent folder (design M8b). Unsigned.
 //   node scripts/build-unattended.mjs --platform win --stage <dir with ta-helper.exe, node/, app/, agent.config.json> --out <dir> [--version 0.1.0]
 //   node scripts/build-unattended.mjs --platform mac --stage <dir with ta-helper (universal), node/, app/, agent.config.json> --out <dir>
-// win needs the WiX v4 tool (`wix`) on PATH (a Windows runner: dotnet tool install --global wix, then wix extension add WixToolset.Util.wixext).
+// win needs the WiX v4 tool (`wix`) on PATH (a Windows runner: dotnet tool install --global wix --version 4.0.5, then wix extension add --global WixToolset.Util.wixext/4.0.5).
 // mac needs pkgbuild and productbuild (a Mac runner) and FAILS unless ta-helper and node both hold arm64 and x86_64.
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
