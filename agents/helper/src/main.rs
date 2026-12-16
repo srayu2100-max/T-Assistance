@@ -10,6 +10,8 @@ mod dialogtext;
 mod devkey;
 mod encode;
 mod h264;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod help_spool;
 #[cfg(windows)]
 mod job_win;
 mod keymap;
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("runas-user") => runas_user(),
+        Some("tray") => tray(),
         Some("svc") => svc(),
         _ => usage(),
     }
@@ -82,6 +85,18 @@ fn runas_user() -> ExitCode {
 #[cfg(not(windows))]
 fn runas_user() -> ExitCode {
     eprintln!("ta-helper runas-user is only available on Windows (macOS starts per-user work with launchctl asuser)");
+    ExitCode::from(2)
+}
+
+/// macOS: the per-user LaunchAgent. Shows the menu bar item and spools "Get help" text for the service (see `help_spool`).
+#[cfg(target_os = "macos")]
+fn tray() -> ExitCode {
+    mac::run_tray()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tray() -> ExitCode {
+    eprintln!("ta-helper tray is only available on macOS (on Windows the service starts the tray inside the desk helper)");
     ExitCode::from(2)
 }
 

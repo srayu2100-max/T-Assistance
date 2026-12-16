@@ -65,3 +65,22 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         features: vec!["screen", "input", "banner", "permissions", "coregraphics"],
     }
 }
+
+/// `ta-helper tray` (the per-user LaunchAgent, Aqua sessions only): the menu bar item, with its text written to the help spool.
+pub fn run_tray() -> std::process::ExitCode {
+    let dir = std::path::PathBuf::from("/Library/Application Support/T-Assistance/help");
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let mut ui = ui::MacUi::default();
+    let shown = crate::platform::Ui::tray(
+        &mut ui,
+        Box::new(move |text| {
+            let _ = crate::help_spool::write_request(&dir, uid, &text);
+        }),
+    );
+    if let Err(e) = shown {
+        eprintln!("ta-helper tray: {e}");
+        return std::process::ExitCode::from(1);
+    }
+    banner::run_main_loop()
+}
