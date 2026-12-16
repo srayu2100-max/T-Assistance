@@ -17,6 +17,7 @@ import { collectFacts, enrolFacts, localIps, type Facts } from "./facts.js";
 import { readingOf, type PresenceSource } from "./presence.js";
 import { RealtimeClient, realtimeUrlFor, type RealtimeOptions } from "./realtime.js";
 import { ConsoleUserRunAs, deskCommand, type RunAs } from "./runas.js";
+import { drainHelpSpool } from "./helpspool.js";
 import { StateStore, type DeviceState } from "./state.js";
 import { TrayHost } from "./tray.js";
 import { ServiceUi } from "./ui.js";
@@ -164,7 +165,9 @@ export class DeviceService {
       const info = await this.o.presence.read();
       this.lastReading = readingOf(info);
       this.consoleUid = info.uid;
-      void this.tray?.ensure(info.consoleUser !== null && info.consoleUser !== "");
+      // Windows: the service starts the tray inside the person's session. macOS: a LaunchAgent runs it and spools the text (see helpspool.ts).
+      if (this.platform === "darwin") await this.drainSpool(info.uid);
+      else void this.tray?.ensure(info.consoleUser !== null && info.consoleUser !== "");
       if (!this.state) next = await this.enrolStep();
       else next = await this.deviceStep();
     } catch (e) {
@@ -175,6 +178,13 @@ export class DeviceService {
       }
     }
     this.schedule(next);
+  }
+
+  private async drainSpool(uid: number | undefined): Promise<void> {
+    if (!this.client || this.state?.state !== "active") return;
+    for (const r of drainHelpSpool(join(this.o.dataDir, "help"), uid)) {
+      await this.client.help(r.problem, this.lastReading.user).catch((e) => this.note("help_failed", { error: sanitizeForLog(String(e), 200) }));
+    }
   }
 
   // -------------------------------------------------------------------- enrolment
