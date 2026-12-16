@@ -111,7 +111,10 @@ jobs:
           # 5. uninstall cleanly
           $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', "`"$work\uninstall.log`"")
           if ($u.ExitCode -ne 0) { Get-Content "$work\uninstall.log" -Tail 60; Fail "msiexec uninstall exit $($u.ExitCode)" }
-          if (Get-Service TAssistAgent -ErrorAction SilentlyContinue) { Fail 'the service is still installed after uninstall' }
+          # the service manager may take a moment to drop a deleted service that was running
+          $gone = $false
+          foreach ($i in 1..30) { sc.exe query TAssistAgent | Out-Null; if ($LASTEXITCODE -eq 1060) { $gone = $true; break }; Start-Sleep -Seconds 1 }
+          if (-not $gone) { sc.exe query TAssistAgent; Get-Content "$work\uninstall.log" -Tail 60; Fail 'the service is still installed after uninstall' }
           if (Test-Path (Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe')) { Fail 'the program files are still there after uninstall' }
 
   unattended-mac:

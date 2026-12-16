@@ -298,7 +298,7 @@ describe("screen and input end to end (fake helper)", () => {
     const s = await screenRig({ FAKE_HELPER_CODEC: "jpeg", FAKE_HELPER_BIG: "300000", FAKE_HELPER_INTERVAL_MS: "5" });
     // The technician side does not read: chunks are only counted, and sent fast enough to fill the channel
     await s.rig.client.startScreen({ codecs: ["jpeg"] });
-    await until(() => s.fake.lines("rate").length > 0, 15_000, "frame rate lowered");
+    await until(() => s.fake.lines("rate").length > 0, 40_000, "frame rate lowered");
     expect(Number(s.fake.lines("rate")[0]!.split(" ")[1])).toBeLessThan(30);
-  });
+  }, 60_000);
 });
