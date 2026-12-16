@@ -20,7 +20,9 @@ describe("service start, enrolment and the doorbell", () => {
     await until(() => rig!.svc.currentState?.state === "pending", 4000, "pending state");
     expect(rig.rt.joins).toHaveLength(0);
     expect(existsSync(join(rig.dataDir, "enrol.json"))).toBe(false);
-    expect(rig.talio.devices.get(id)!.heartbeats.length).toBeGreaterThan(0);
+    // the pending state is saved by the enrolment itself; the first heartbeat is the next round (pendingMs later), so wait for it instead of assuming it already ran
+    await until(() => rig!.talio.devices.get(id)!.heartbeats.length > 0, 8000, "first heartbeat");
+    expect(rig.rt.joins).toHaveLength(0);
     rig.talio.approve(id, rig.talio.devices.get(id)!.policy ?? { whenPresent: "notify", whenNobody: "senior", caps: ["sysinfo"], hours: null, maxMinutes: 60, requireReason: false });
     await until(() => rig!.rt.joins.length === 1, 8000, "doorbell join");
     const d = rig.talio.devices.get(id)!;
