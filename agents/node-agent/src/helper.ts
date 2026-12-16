@@ -187,7 +187,7 @@ export type HelperMessage =
   | { t: "banner.closed" }
   | { t: "banner.button"; name: "stop" | "stop_control" | "end" | "chat" }
   | { t: "consent.result"; granted: string[] | null }
-  | { t: "file.result"; allowed: boolean }
+  | { t: "file.result"; id: string; allowed: boolean }
   | { t: "sas.typed"; digits: string }
   | { t: "permission"; kind: "screen_recording" | "accessibility"; state: "granted" | "denied" | "asking" }
   | { t: "presence"; present: boolean; locked: boolean; idleS: number; user: string }
@@ -242,8 +242,8 @@ export function parseHelperMessage(v: unknown): HelperMessage {
       if (v.name !== "stop" && v.name !== "stop_control" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
       return { t: "banner.button", name: v.name };
     case "file.result":
-      if (typeof v.allowed !== "boolean") return bad("bad file result");
-      return { t: "file.result", allowed: v.allowed };
+      if (typeof v.allowed !== "boolean" || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(v.id)) return bad("bad file result");
+      return { t: "file.result", id: v.id, allowed: v.allowed };
     case "consent.result":
       if (v.granted !== null && !isStrList(v.granted, 32, 32)) return bad("bad consent result");
       return { t: "consent.result", granted: v.granted as string[] | null };

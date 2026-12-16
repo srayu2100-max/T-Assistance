@@ -270,6 +270,10 @@ impl Desk {
         if path.is_empty() {
             return self.out.error("bad_message", "file.ask needs a path");
         }
+        let id = match str_field(msg, "id") {
+            Some(i) if !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => i.to_string(),
+            _ => return self.out.error("bad_message", "file.ask needs an id"),
+        };
         let size = msg.get("size").and_then(Value::as_u64);
         let secs = msg.get("timeoutS").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
         if self.dialog_open.swap(true, Ordering::SeqCst) {
@@ -280,7 +284,7 @@ impl Desk {
             FileRequest { technician: who, path, size, timeout: Duration::from_secs(secs) },
             Box::new(move |a| {
                 open.store(false, Ordering::SeqCst);
-                let _ = out.json(&json!({ "t": "file.result", "allowed": a == ConsentAnswer::Allowed }));
+                let _ = out.json(&json!({ "t": "file.result", "id": id, "allowed": a == ConsentAnswer::Allowed }));
             }),
         );
         Ok(())

@@ -90,6 +90,11 @@ describe("a file is asked about by name under ask (review L3)", () => {
     expect(asks[0]).toContain("notes.txt");
     expect(asks[0]).toContain('"size":5');
   });
+  it("a late answer to an earlier question (another id) does not answer this one", async () => {
+    const { r, client } = await session(["sysinfo", "files_pull"], { helperEnv: { FAKE_HELPER_FILE: "stale" } }, ask);
+    writeFileSync(join(home(r), "notes.txt"), "hello");
+    await expect(client.pull(join(home(r), "notes.txt"))).rejects.toMatchObject({ code: "declined_by_employee" });
+  });
   it("a yes sends the file", async () => {
     const { r, client } = await session(["sysinfo", "files_pull"], {}, ask);
     writeFileSync(join(home(r), "notes.txt"), "hello");

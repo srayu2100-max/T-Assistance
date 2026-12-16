@@ -39,6 +39,7 @@ const SUMMARY: Array<[Capability, string]> = [
 export class ServiceUi implements EmployeeUi {
   private screen?: ScreenService;
   private handler?: (c: UserCommand) => void;
+  private fileAsks = 0;
   ctx: SessionContext = { mode: "nobody", caps: [], reason: null, company: null };
 
   constructor(private readonly o: ServiceUiOptions) {}
@@ -76,9 +77,10 @@ export class ServiceUi implements EmployeeUi {
   async approveFile(req: { participantName: string; path: string; size?: number }): Promise<boolean> {
     if (this.ctx.mode !== "ask" || req.size === undefined) return true;
     const timeoutMs = this.o.askTimeoutMs ?? LIMITS.unattendedAskTimeoutS * 1000;
+    const id = `f${++this.fileAsks}-${Date.now().toString(36)}`;
     const r = await this.dialog(
-      { t: "file.ask", technician: sanitizeForDisplay(req.participantName, 80), path: sanitizeForDisplay(req.path, 1000), size: req.size, timeoutS: Math.ceil(timeoutMs / 1000) },
-      (m) => m.t === "file.result",
+      { t: "file.ask", id, technician: sanitizeForDisplay(req.participantName, 80), path: sanitizeForDisplay(req.path, 1000), size: req.size, timeoutS: Math.ceil(timeoutMs / 1000) },
+      (m) => m.t === "file.result" && m.id === id,
       timeoutMs + 2000,
     );
     return r !== null && r.t === "file.result" && r.allowed === true;

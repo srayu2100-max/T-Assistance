@@ -60,6 +60,60 @@ jobs:
           name: agent-unattended-msi
           path: dist-unattended/*.msi
 
+  # Proof on a real Windows machine (review R1): the built MSI installs silently, closes its data folder, and the service starts and keeps running.
+  smoke-windows:
+    needs: unattended-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-unattended-msi
+          path: msi
+      - name: Install, check the folder, the service and the helper, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($m) { Write-Host "::error::$m"; throw $m }
+          $msi = (Get-ChildItem msi -Filter *.msi | Select-Object -First 1).FullName
+          # made-up deployment files; the server address cannot be reached, so enrolment fails and retries, which is fine here
+          $work = Join-Path $env:RUNNER_TEMP 'deploy'; New-Item -ItemType Directory $work | Out-Null
+          $cfg = @{ serverUrl = 'https://unreachable.invalid/functions/v1/talio-tassist'; transport = 'talio'; tenant = 'AAAAAAAAAAAAAAAA'; unattended = @{ maxCaps = @('sysinfo'); allowWhenNobody = $false } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "$work\agent.config.json" -Value $cfg -Encoding ascii
+          $enrol = @{ format = 'tassist-enrol-v1'; token = ('A' * 43); tenant = 'AAAAAAAAAAAAAAAA'; url = 'https://unreachable.invalid/functions/v1/talio-tassist'; expiresAt = (Get-Date).AddDays(2).ToUniversalTime().ToString('o'); policy = @{ whenPresent = 'ask'; whenNobody = 'nobody'; caps = @('sysinfo'); hours = $null; maxMinutes = 30; requireReason = $false; connection = 'always'; removeOfflineDays = $null } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "$work\enrol.json" -Value $enrol -Encoding ascii
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', '/l*v', "`"$work\install.log`"", 'MODE=unattended', "ENROLFILE=`"$work\enrol.json`"", "CONFIGFILE=`"$work\agent.config.json`"")
+          if ($p.ExitCode -ne 0) { Get-Content "$work\install.log" -Tail 80; Fail "msiexec install exit $($p.ExitCode)" }
+          # 1. the data folder: protected (no inheritance), SYSTEM and Administrators only
+          $dir = Join-Path $env:ProgramData 'T-Assistance'
+          icacls $dir
+          $acl = Get-Acl $dir
+          if (-not $acl.AreAccessRulesProtected) { Fail 'the data folder still inherits access entries' }
+          $ids = $acl.Access | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+          foreach ($i in $ids) { if ($i -notin @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')) { Fail "the data folder has an entry for $i" } }
+          if ($ids.Count -ne 2) { Fail "expected SYSTEM and Administrators, got: $ids" }
+          # 2. the service: LocalSystem, delayed automatic start, running
+          $qc = sc.exe qc TAssistAgent | Out-String
+          Write-Host $qc
+          if ($qc -notmatch 'LocalSystem') { Fail 'the service does not run as LocalSystem' }
+          if ($qc -notmatch 'AUTO_START\s+\(DELAYED\)') { Fail 'the service is not delayed automatic start' }
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Service TAssistAgent).Status -ne 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Start-Service TAssistAgent -ErrorAction SilentlyContinue; Start-Sleep 10 }
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Get-ChildItem $dir -Recurse | Out-Host; Fail 'the service is not running' }
+          # still running 20 s later (it did not exit on the folder check or on the failed enrolment)
+          Start-Sleep 20
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Get-ChildItem $dir -Recurse | ForEach-Object { if ($_.Extension -eq '.jsonl') { Get-Content $_.FullName -Tail 30 } }; Fail 'the service stopped by itself' }
+          # 3. the helper agrees the folder is private
+          $helper = Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe'
+          $out = & $helper devkey check
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch '"ok":true') { Fail 'ta-helper devkey check failed' }
+          # 5. uninstall cleanly
+          $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', "`"$work\uninstall.log`"")
+          if ($u.ExitCode -ne 0) { Get-Content "$work\uninstall.log" -Tail 60; Fail "msiexec uninstall exit $($u.ExitCode)" }
+          if (Get-Service TAssistAgent -ErrorAction SilentlyContinue) { Fail 'the service is still installed after uninstall' }
+          if (Test-Path (Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe')) { Fail 'the program files are still there after uninstall' }
+
   unattended-mac:
     # macos-14 is not available to this account ("configuration macos-14-arm64-us-default is not supported"); macos-latest is, as the console release uses it.
     runs-on: macos-latest

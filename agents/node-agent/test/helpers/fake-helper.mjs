@@ -177,8 +177,9 @@ if (process.argv[2] === "devkey") {
     } else if (msg.t === "file.ask") {
       log(`ask ${JSON.stringify(msg)}`);
       const how = process.env.FAKE_HELPER_FILE ?? "allow";
-      if (how === "allow") setTimeout(() => out(json({ t: "file.result", allowed: true })), 20);
-      else if (how === "deny") setTimeout(() => out(json({ t: "file.result", allowed: false })), 20);
+      if (how === "allow") setTimeout(() => out(json({ t: "file.result", id: msg.id, allowed: true })), 20);
+      else if (how === "stale") { out(json({ t: "file.result", id: "old-answer", allowed: true })); setTimeout(() => out(json({ t: "file.result", id: msg.id, allowed: false })), 80); }
+      else if (how === "deny") setTimeout(() => out(json({ t: "file.result", id: msg.id, allowed: false })), 20);
     } else if (msg.t === "sas.ask") {
       log(`ask ${JSON.stringify(msg)}`);
       const f = process.env.FAKE_HELPER_SAS_FILE;
