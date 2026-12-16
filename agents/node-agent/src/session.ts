@@ -33,7 +33,8 @@ import { createDtlsIdentity, type DtlsIdentity, type DtlsIdentityFactory } from 
 import type { LocalLog } from "./locallog.js";
 import type { JoinTicketSource } from "./ticket.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
-import { ShellRunner } from "./ops/shell.js";
+import { ShellRunner, type ExecContext } from "./ops/shell.js";
+import type { FileIo } from "./ops/fileio.js";
 import { ScreenService } from "./ops/screen.js";
 import { HelperClient, type SpawnFn } from "./helper.js";
 import { existsSync } from "node:fs";
@@ -107,6 +108,8 @@ export interface UnattendedSessionOptions {
   /** What the owner asked for (the jump message): the first consent decision is made for this list. */
   requested: Capability[];
   runas: RunAs;
+  /** File bytes are read and written by a child running as the signed-in person (review H1). */
+  fileIo: (exec: ExecContext) => FileIo;
   /** `ask`: the typed security code is required on top of the device key. */
   typedCode: boolean;
   /** The session ends itself after this many minutes (the server also ends it). */
@@ -245,7 +248,7 @@ export class AgentSession {
       opResult: (id, outcome, detail) => this.opResult(id, outcome, detail),
       nameOf: (pid) => this.known.get(pid)?.name ?? "A technician",
       peerOf: (pid) => this.peers.get(pid),
-      ...(o.unattended ? { runas: o.unattended.runas, onDeviceVerified: (pid: string) => void this.onDeviceVerified(pid) } : {}),
+      ...(o.unattended ? { runas: o.unattended.runas, userFileIo: o.unattended.fileIo, onDeviceVerified: (pid: string) => void this.onDeviceVerified(pid) } : {}),
     });
   }
 

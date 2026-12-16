@@ -17,7 +17,8 @@ import {
 } from "@t-assistance/protocol";
 import type { AgentConfig } from "./config.js";
 import type { LocalLog } from "./locallog.js";
-import { FileError, PushWriter, TransferLimiter, prepareDestination, preparePull, readChunks, validateFileName, vetRequestedPath, type PullPrepared } from "./ops/files.js";
+import { FileError, TransferLimiter, validateFileName, vetRequestedPath, type PullPrepared } from "./ops/files.js";
+import { LocalFileIo, type FileIo, type PullSource, type PushSink } from "./ops/fileio.js";
 import type { ScreenService } from "./ops/screen.js";
 import type { ExecContext, ShellRunner } from "./ops/shell.js";
 import type { Peer } from "./peer.js";
@@ -46,6 +47,8 @@ export interface RequestHost {
   peerOf(participantId: string): Peer | undefined;
   /** Service mode only: who an operation runs as (the signed-in person, or SYSTEM/root for `elevated`) and whose home folder files may touch. */
   runas?: RunAs;
+  /** Service mode only: file bytes are read and written by a child that runs as the signed-in person, never by the service itself (review H1). */
+  userFileIo?: (exec: ExecContext) => FileIo;
   /** Service mode only: the console sent `device_verified` (design 4.5 step 3). */
   onDeviceVerified?(participantId: string): void;
 }
@@ -56,7 +59,7 @@ interface PushState {
   reqId: string;
   transferId: string;
   opId: string;
-  writer: PushWriter;
+  writer: PushSink;
   release: () => void;
   channel?: RTCDataChannel;
   queue: Promise<void>;
@@ -114,9 +117,15 @@ export class RequestHandler {
 
   constructor(private readonly h: RequestHost) {}
 
-  /** Attended: the agent's own user's home. Service mode: the home folder of whoever is signed in (files stay inside it), or nothing when nobody is. */
-  private async homeDir(): Promise<string | undefined> {
-    return this.h.runas ? this.h.runas.userHome() : this.h.home;
+  /**
+   * Attended: this process is the person, so it does the I/O itself. Service mode: a child running as whoever is signed in does it (never SYSTEM or root,
+   * and file operations have no `elevated` flag), confined to that person's home. Nobody signed in, or no way to run as them: undefined (refused).
+   */
+  private async fileIo(): Promise<FileIo | undefined> {
+    if (!this.h.runas) return new LocalFileIo(this.h.home, this.h.platform);
+    const r = await this.h.runas.resolve(false);
+    if (!r.ok || !r.exec.home || !this.h.userFileIo) return undefined;
+    return this.h.userFileIo(r.exec);
   }
 
   // ---------------------------------------------------------------- plumbing
@@ -384,15 +393,14 @@ export class RequestHandler {
     try {
       const nameCheck = validateFileName(req.name);
       if (!nameCheck.ok) return fail("unsafe_path");
-      const home = await this.homeDir();
-      if (!home) return fail("nobody_present");
-      const dest = await prepareDestination(home, this.h.config.downloadDir);
+      const io = await this.fileIo();
+      if (!io) return fail("nobody_present");
       const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "files_push", op: "file.push", summary: { op: "file.push", name: nameCheck.name, size: req.size, sha256: req.sha256 } });
       if (!auth.ok) return fail(auth.code);
       authorised = true;
       const g2 = this.gate(pid, "files_push");
       if (!g2.ok) return fail(g2.code);
-      const writer = await PushWriter.open(dest, { transferId: req.transferId, name: nameCheck.name, size: req.size, sha256: req.sha256 }, this.h.config.maxFileBytes, this.h.platform);
+      const writer = await io.openPush(this.h.config.downloadDir, { transferId: req.transferId, name: nameCheck.name, size: req.size, sha256: req.sha256 }, this.h.config.maxFileBytes);
       const st: PushState = { kind: "push", pid, reqId: req.id, transferId: req.transferId, opId, writer, release, queue: Promise.resolve(), done: false, fileName: nameCheck.name };
       this.pushes.set(req.transferId, st);
       this.armTimer(st);
@@ -522,10 +530,12 @@ export class RequestHandler {
     }
     // 3. Only now resolve, vet and hash the file.
     let prepared: PullPrepared;
+    let source: PullSource | undefined;
     try {
-      const home = await this.homeDir();
-      if (!home) return generic("nobody_signed_in");
-      prepared = await preparePull(candidate, { home, maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
+      const io = await this.fileIo();
+      if (!io) return generic("nobody_signed_in");
+      source = await io.openPull(candidate, { maxBytes: this.h.config.maxFileBytes, forbiddenDirs: this.h.forbiddenDirs });
+      prepared = source.prepared;
     } catch (err) {
       return generic(err instanceof FileError ? err.code : "internal");
     }
@@ -535,22 +545,26 @@ export class RequestHandler {
     const g2 = this.gate(pid, "files_pull");
     if (!g2.ok) {
       release();
+      void source!.close();
       return this.denied(pid, "files_pull", g2.code, { id });
     }
     const auth = await this.h.opAuthorize({ opId, participantId: pid, capability: "files_pull", op: "file.pull", summary });
     if (!approved) {
       release();
+      void source!.close();
       if (auth.ok) this.h.opResult(opId, "declined_by_employee", { bytes: 0 });
       this.h.log.append({ type: "file_pull_declined", participantId: pid, outcome: "denied", detail: { path: prepared.resolvedPath, size: prepared.size } });
       return this.error(pid, "declined_by_employee", { id });
     }
     if (!auth.ok) {
       release();
+      void source!.close();
       return this.denied(pid, "files_pull", auth.code, { id });
     }
     const g3 = this.gate(pid, "files_pull");
     if (!g3.ok) {
       release();
+      void source!.close();
       this.h.opResult(opId, "failed", { errorCode: g3.code });
       return this.denied(pid, "files_pull", g3.code, { id });
     }
@@ -561,6 +575,7 @@ export class RequestHandler {
       st.done = true;
       this.pulls.delete(transferId);
       release();
+      void source!.close();
       this.h.opResult(opId, outcome, detail);
       this.h.log.append({ type: "file_sent", participantId: pid, outcome: outcome === "completed" ? "success" : "failure", detail: { path: prepared.resolvedPath, size: prepared.size, outcome } });
       if (code) this.error(pid, code, { id, transferId });
@@ -589,7 +604,7 @@ export class RequestHandler {
       st.channel = ch;
       await this.waitOpen(ch, st);
       let sent = 0;
-      for await (const chunk of readChunks(prepared)) {
+      for await (const chunk of source!.chunks()) {
         if (st.cancelled) break;
         const g4 = this.gate(pid, "files_pull");
         if (!g4.ok) {

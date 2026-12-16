@@ -229,8 +229,10 @@ export interface PullPrepared {
 export interface PullOptions {
   home: string;
   maxBytes: number;
-  /** Directories the agent itself uses (config, logs); files inside are never offered. */
+  /** Directories the agent itself uses (config, logs, device key); files inside are never offered. */
   forbiddenDirs: string[];
+  /** Service mode: the file must lie inside this folder after every symlink is resolved (the signed-in person's home). */
+  confineTo?: string;
 }
 
 function expandHome(p: string, home: string): string {
@@ -274,6 +276,16 @@ export async function preparePull(requested: string, opts: PullOptions): Promise
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") throw new FileError("not_found", "No such file");
     throw new FileError("forbidden", "That path cannot be read");
+  }
+  if (opts.confineTo !== undefined) {
+    let root: string;
+    try {
+      root = await fs.realpath(opts.confineTo);
+    } catch {
+      throw new FileError("unsafe_path", "The home folder cannot be resolved");
+    }
+    const rel = relative(root, real);
+    if (rel === "" || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) throw new FileError("unsafe_path", "That file is outside the signed-in person's home folder");
   }
   for (const dir of opts.forbiddenDirs) {
     let d = dir;

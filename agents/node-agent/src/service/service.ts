@@ -17,6 +17,8 @@ import { collectFacts, enrolFacts, localIps, type Facts } from "./facts.js";
 import { readingOf, type PresenceSource } from "./presence.js";
 import { RealtimeClient, realtimeUrlFor, type RealtimeOptions } from "./realtime.js";
 import { ConsoleUserRunAs, deskCommand, type RunAs } from "./runas.js";
+import { WorkerFileIo, defaultWorkerCommand, type WorkerCommand } from "./fileworker.js";
+import type { ExecContext } from "../ops/shell.js";
 import { drainHelpSpool } from "./helpspool.js";
 import { StateStore, type DeviceState } from "./state.js";
 import { TrayHost } from "./tray.js";
@@ -38,6 +40,8 @@ export interface DeviceServiceOptions {
   /** Tests: who operations run as, and how the desk helper is started (default: the console user / `runas-user` or `launchctl asuser`). */
   runas?: RunAs;
   deskCommand?: () => { file: string; args: string[] } | null;
+  /** Tests: how the file worker (file I/O as the signed-in person) is started. Default: this program in `file-worker` mode, as the person. */
+  fileWorkerCommand?: (exec: ExecContext) => WorkerCommand | null;
   /** Folder used for the session's own bookkeeping (default: the service account's home). */
   home?: string;
   /** The "Get help" tray helper; default on. */
@@ -150,11 +154,20 @@ export class DeviceService {
     this.timer.unref?.();
   }
 
+  /** Folders no file operation may ever touch, even by name: the agent's data (device key, state, enrolment), its config and install folder, and its logs. */
+  private agentFolders(): string[] {
+    const out = [this.o.dataDir, dirname(this.o.configFile), this.o.log.dir];
+    if (this.o.helperPath) out.push(dirname(this.o.helperPath));
+    if (this.platform === "darwin") out.push("/Library/Logs", "/Library/Application Support/T-Assistance");
+    if (this.platform === "win32") out.push(join(process.env.ProgramData ?? "C:\\ProgramData", "T-Assistance"));
+    return [...new Set(out)];
+  }
+
   private deskCmd(): { file: string; args: string[] } | null {
     // The console user's uid is only known to the presence helper; the last reading is good enough (a stale one just fails to start and is retried).
-    return this.o.deskCommand ? this.o.deskCommand() : deskCommand(this.platform, this.o.helperPath, this.consoleUid);
+    return this.o.deskCommand ? this.o.deskCommand() : deskCommand(this.platform, this.o.helperPath, this.consoleWho);
   }
-  private consoleUid: number | undefined;
+  private consoleWho: { uid?: number; gid?: number; user?: string } | undefined;
 
   // ----------------------------------------------------------------------- tick
   /** One round: enrol if needed, else heartbeat (which also tells a pending computer when it is approved) and poll. */
@@ -164,7 +177,7 @@ export class DeviceService {
     try {
       const info = await this.o.presence.read();
       this.lastReading = readingOf(info);
-      this.consoleUid = info.uid;
+      this.consoleWho = info.consoleUser ? { ...(info.uid !== undefined ? { uid: info.uid } : {}), ...(info.gid !== undefined ? { gid: info.gid } : {}), user: info.consoleUser } : undefined;
       // Windows: the service starts the tray inside the person's session. macOS: a LaunchAgent runs it and spools the text (see helpspool.ts).
       if (this.platform === "darwin") await this.drainSpool(info.uid);
       else void this.tray?.ensure(info.consoleUser !== null && info.consoleUser !== "");
@@ -411,10 +424,12 @@ export class DeviceService {
       config: this.o.config, ui, home: this.o.home ?? homedir(), log: this.o.log, rtc: this.o.rtc, platform: this.platform, helperPath: this.o.helperPath,
       helperSpawn: this.o.helperSpawn, helperEnv: this.o.helperEnv, helperCommand: () => this.deskCmd(),
       unattended: {
-        sessionId: acc.sessionId, endpointToken: acc.endpointToken, deviceKey: this.o.key, requested: d.granted, runas: this.runas, typedCode: d.typedCode, maxMinutes: d.maxMinutes,
+        sessionId: acc.sessionId, endpointToken: acc.endpointToken, deviceKey: this.o.key, requested: d.granted, runas: this.runas,
+        fileIo: (exec) => new WorkerFileIo({ exec, command: this.o.fileWorkerCommand ?? defaultWorkerCommand(this.platform, this.o.helperPath) }), typedCode: d.typedCode, maxMinutes: d.maxMinutes,
         refuse: (reason) => client.sessionRefuse(m.sessionId, reason),
         presence: async () => readingOf(await this.o.presence.read()),
       },
+      extraForbiddenDirs: this.agentFolders(),
       ...this.o.sessionOptions,
     });
     this.session = session;

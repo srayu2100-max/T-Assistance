@@ -24,6 +24,14 @@ async function main(): Promise<void> {
     await runService(process.argv.slice(3), bundledConfig);
     return;
   }
+  // File I/O for a service-mode session: started by the service as the signed-in person; it refuses to run with elevated rights, so it can never read as SYSTEM or root.
+  if (process.argv[2] === "file-worker") {
+    const pp = privilegeProblem();
+    if (pp) fatal(pp);
+    const { runFileWorker } = await import("./service/fileworker.js");
+    await runFileWorker(process.stdin, process.stdout);
+    process.exit(0);
+  }
   // 1. Never run with elevated rights (design 6.4 item 21).
   const problem = privilegeProblem();
   if (problem) fatal(problem);

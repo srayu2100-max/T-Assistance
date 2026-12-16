@@ -10,7 +10,7 @@ import { HelperDeviceKey, MemDeviceKey } from "../src/service/devkey.js";
 import { parseMacMdm, parseMacSerial, parseWinFacts } from "../src/service/facts.js";
 import { HelperPresence, parseConsoleInfo, readingOf } from "../src/service/presence.js";
 import { realtimeUrlFor } from "../src/service/realtime.js";
-import { ConsoleUserRunAs, deskCommand } from "../src/service/runas.js";
+import { ConsoleUserRunAs, asUserCommand, deskCommand } from "../src/service/runas.js";
 import { StateStore, serviceDataDir, serviceLogDir } from "../src/service/state.js";
 import { ServiceUi } from "../src/service/ui.js";
 import { decideJump, effectivePolicy, isPresent, withinHours } from "../src/service/unattended.js";
@@ -155,8 +155,16 @@ describe("small parsers", () => {
   });
   it("desk helper command per platform", () => {
     expect(deskCommand("win32", "C:\\x\\ta-helper.exe", undefined)).toEqual({ file: "C:\\x\\ta-helper.exe", args: ["runas-user", "--", "C:\\x\\ta-helper.exe", "desk"] });
-    expect(deskCommand("darwin", "/x/ta-helper", 501)).toEqual({ file: "/bin/launchctl", args: ["asuser", "501", "/x/ta-helper", "desk"] });
+    expect(deskCommand("darwin", "/x/ta-helper", { uid: 501, user: "tester" })).toEqual({ file: "/bin/launchctl", args: ["asuser", "501", "/usr/bin/sudo", "-n", "-u", "tester", "-H", "/x/ta-helper", "desk"] });
     expect(deskCommand("darwin", "/x/ta-helper", undefined)).toBeNull();
+    // never root in the person's session: the user name is checked, and uid and group list come from sudo (review M3)
+    expect(deskCommand("darwin", "/x/ta-helper", { uid: 501, user: "a b; rm" })).toBeNull();
+    expect(deskCommand("darwin", "/x/ta-helper", { uid: 501, user: "tester" })!.args).toContain("/usr/bin/sudo");
+  });
+  it("asUserCommand: Windows quotes the program through runas-user, other platforms need a uid and gid", () => {
+    expect(asUserCommand("win32", "C:\\Program Files\\T\\ta-helper.exe", {}, { file: "C:\\Program Files\\T\\node.exe", args: ["main.mjs", "file-worker"] }).args).toEqual(["runas-user", "--", '"C:\\Program Files\\T\\node.exe"', "main.mjs", "file-worker"]);
+    expect(asUserCommand("linux", "/x", {}, { file: "/n", args: [] })).toBeNull();
+    expect(asUserCommand("linux", "/x", { uid: 1, gid: 2 }, { file: "/n", args: ["a"] })).toEqual({ file: "/n", args: ["a"], uid: 1, gid: 2 });
   });
   it("the service refuses to run as an ordinary user", () => {
     expect(serviceProblem({ platform: "linux", getuid: () => 1000 })).toBeTruthy();

@@ -21,6 +21,7 @@ import { rtc, until } from "./e2e.js";
 export { until };
 const here = dirname(fileURLToPath(import.meta.url));
 export const FAKE_HELPER = join(here, "fake-helper.mjs");
+export const FILE_WORKER = join(here, "file-worker-main.ts");
 export const ANON = "anon-key-for-tests-0123456789";
 
 export const POLICY: DevicePolicy = { whenPresent: "notify", whenNobody: "senior", caps: ["sysinfo", "shell", "chat", "view", "control", "elevated"], hours: null, maxMinutes: 60, requireReason: false };
@@ -45,6 +46,8 @@ export interface SvcRigOptions {
   /** Do not write enrol.json (the test does). */
   noEnrolFile?: boolean;
   fastIntervals?: boolean;
+  /** There is no way to start a file worker as the person: file operations must fail closed. */
+  noFileWorker?: boolean;
 }
 
 export interface SvcRig {
@@ -58,6 +61,8 @@ export interface SvcRig {
   configFile: string;
   config: AgentConfig;
   helper: { log: string; cmd: string; sasFile: string; env: Record<string, string>; lines(prefix?: string): string[]; press(name: string): void; send(msg: object): void };
+  /** Who each file worker was started as ("user" every time). */
+  workerStarts: string[];
   runas: { calls: boolean[]; resolve: RunAs["resolve"] };
   enrolFile(policy?: Partial<DevicePolicy> & { connection?: "always" | "standby" }): void;
   /** Start, wait until enrolled and approved, and until the doorbell is joined. */
@@ -75,6 +80,9 @@ export async function startSvcRig(o: SvcRigOptions = {}): Promise<SvcRig> {
   const home = join(dir, "home");
   mkdirSync(dataDir);
   mkdirSync(home);
+  // The install folder (config, helper) is apart from the home folder, as on a real computer: the agent forbids its own folders.
+  const installDir = join(dir, "install");
+  mkdirSync(installDir);
   const talio = new FakeTalio();
   const rt = new FakeRealtime();
   talio.ring = (b) => setTimeout(() => rt.bell(b), 5);
@@ -82,7 +90,7 @@ export async function startSvcRig(o: SvcRigOptions = {}): Promise<SvcRig> {
   await rt.start();
   const local = o.local === undefined ? { maxCaps: ["sysinfo", "shell", "chat", "view", "control", "elevated"] as Capability[], allowWhenNobody: true } : o.local;
   const fileContents = { serverUrl: talio.base, transport: "talio", tenant: talio.tenant, ...(local ? { unattended: { ...local, anonKey: ANON, realtimeUrl: rt.url } } : {}) };
-  const configFile = join(dir, "agent.config.json");
+  const configFile = join(installDir, "agent.config.json");
   writeFileSync(configFile, JSON.stringify(fileContents));
   const config = loadAgentConfig({ fileContents, env: { TASSIST_DEV: "1" }, home });
   const presence = new MutablePresence();
@@ -93,9 +101,10 @@ export async function startSvcRig(o: SvcRigOptions = {}): Promise<SvcRig> {
   writeFileSync(hlog, "");
   writeFileSync(hcmd, "");
   const env: Record<string, string> = { FAKE_HELPER_LOG: hlog, FAKE_HELPER_CMD: hcmd, FAKE_HELPER_SAS_FILE: sasFile, ...o.helperEnv };
-  const helperPath = join(dir, "ta-helper");
+  const helperPath = join(installDir, "ta-helper");
   const helperSpawn: SpawnFn = (_f, args, options) => spawn(process.execPath, [FAKE_HELPER, ...(args.includes("desk") ? ["desk"] : args)], { ...options, env: { ...options.env, ...env } });
   const runasCalls: boolean[] = [];
+  const workerStarts: string[] = [];
   const runas: RunAs = {
     async resolve(elevated) {
       runasCalls.push(elevated);
@@ -108,6 +117,7 @@ export async function startSvcRig(o: SvcRigOptions = {}): Promise<SvcRig> {
   const svc = new DeviceService({
     config, configFile, dataDir, log: new LocalLog(join(dir, "logs")), helperPath, key, presence, rtc, home, runas, helperSpawn, helperEnv: process.env, tray: false,
     deskCommand: () => ({ file: helperPath, args: ["desk"] }),
+    fileWorkerCommand: (exec) => (o.noFileWorker ? null : (workerStarts.push(exec.runsAs), { file: process.execPath, args: ["--import", "tsx", FILE_WORKER] })),
     facts: async () => ({ hostname: "pc-01", platform: "windows", os: "Windows 11", osBuild: "26100", serial: "SN-TEST-1", domainJoined: true, mdmManaged: false }),
     realtime: { backoffMs: 50, maxBackoffMs: 200 },
     askTimeoutMs: 60_000,
@@ -118,7 +128,7 @@ export async function startSvcRig(o: SvcRigOptions = {}): Promise<SvcRig> {
   const clients: AgentClient[] = [];
   const stops: Array<() => void> = [];
   const rig: SvcRig = {
-    talio, rt, svc, key, presence, dir, dataDir, configFile, config,
+    talio, rt, svc, key, workerStarts, presence, dir, dataDir, configFile, config,
     helper: {
       log: hlog, cmd: hcmd, sasFile, env,
       lines: (prefix = "") => (existsSync(hlog) ? readFileSync(hlog, "utf8").split("\n").filter((l) => l.startsWith(prefix)) : []),
