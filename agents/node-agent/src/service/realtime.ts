@@ -38,6 +38,8 @@ export class RealtimeClient {
   private stopped = true;
   private attempts = 0;
   private joined = false;
+  /** Ref of the heartbeat that has not been answered yet. A second heartbeat time with one still open means the link is half open: it is dropped and rebuilt. */
+  private hbOpen: string | null = null;
 
   constructor(private readonly o: RealtimeOptions) {}
 
@@ -93,7 +95,12 @@ export class RealtimeClient {
       const ref = this.nextRef();
       this.joinRef = ref;
       this.send(doorbellTopic(this.o.doorbell), "phx_join", { config: { broadcast: { self: false, ack: false }, presence: { key: "" }, postgres_changes: [], private: false }, access_token: this.o.anonKey }, ref, ref);
-      this.hb = setInterval(() => this.send("phoenix", "heartbeat", {}), this.o.heartbeatMs ?? 25_000);
+      this.hbOpen = null;
+      this.hb = setInterval(() => {
+        if (this.hbOpen !== null) return this.lost();
+        this.hbOpen = this.nextRef();
+        this.send("phoenix", "heartbeat", {}, this.hbOpen);
+      }, this.o.heartbeatMs ?? 25_000);
       this.hb.unref?.();
     });
     ws.on("message", (data) => {
@@ -106,6 +113,7 @@ export class RealtimeClient {
         return;
       }
       if (m.topic !== doorbellTopic(this.o.doorbell) && m.topic !== "phoenix") return;
+      if (m.event === "phx_reply" && m.topic === "phoenix" && m.ref === this.hbOpen) this.hbOpen = null;
       if (m.event === "phx_reply" && m.topic !== "phoenix" && m.ref === this.joinRef) {
         const status = (m.payload as { status?: unknown } | undefined)?.status;
         if (status === "ok") {
@@ -133,6 +141,7 @@ export class RealtimeClient {
     this.joined = false;
     if (this.hb) clearInterval(this.hb);
     this.hb = undefined;
+    this.hbOpen = null;
     try {
       was?.removeAllListeners();
       was?.on("error", () => undefined);

@@ -387,10 +387,17 @@ export class DeviceService {
 
   /** `device.poll` and what is in the mailbox, one at a time. */
   pollNow(): Promise<void> {
-    const run = this.pollLock.then(() => this.pollOnce());
+    // A flood of bells asks for one more look, not one per bell: while a poll is running and another is already waiting, everyone shares the waiting one.
+    if (this.pollWaiting) return this.pollWaiting;
+    const run = this.pollLock.then(() => {
+      this.pollWaiting = undefined;
+      return this.pollOnce();
+    });
+    this.pollWaiting = run;
     this.pollLock = run.catch(() => undefined);
     return run;
   }
+  private pollWaiting?: Promise<void>;
   private async pollOnce(): Promise<void> {
     if (!this.client || this.state?.state !== "active") return;
     const mail = await this.client.poll(this.state.after);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Capability, DevicePolicy } from "@t-assistance/protocol";
 import type { AgentClient } from "@t-assistance/rtc-client";
-import { POLICY, startSvcRig, until, type SvcRig } from "./helpers/service-rig.js";
+import { POLICY, startSvcRig, until, type SvcRig, type SvcRigOptions } from "./helpers/service-rig.js";
 
 let rig: SvcRig | undefined;
 afterEach(async () => {
@@ -16,16 +16,17 @@ afterEach(async () => {
 const CAPS: Capability[] = ["sysinfo", "shell", "chat", "view", "control", "elevated", "files_pull", "files_push"];
 const pol: DevicePolicy = { ...POLICY, caps: CAPS, whenPresent: "notify" };
 
-async function session(want: Capability[] = ["sysinfo", "files_pull", "files_push"], more: { noFileWorker?: boolean } = {}): Promise<{ r: SvcRig; client: AgentClient }> {
-  const r = await startSvcRig({ enrolPolicy: { ...pol }, local: { maxCaps: CAPS, allowWhenNobody: true }, ...more });
+async function session(want: Capability[] = ["sysinfo", "files_pull", "files_push"], more: SvcRigOptions = {}, policy: DevicePolicy = pol): Promise<{ r: SvcRig; client: AgentClient }> {
+  const r = await startSvcRig({ enrolPolicy: { ...policy }, local: { maxCaps: CAPS, allowWhenNobody: true }, ...more });
   rig = r;
-  await r.bootAndApprove(pol);
+  await r.bootAndApprove(policy);
   const s = r.jump({ requested: want });
   await until(() => s.consents.length > 0, 8000, "consent");
   const { client } = await r.tech(s);
   await client.connect(15_000);
-  await client.waitForSas(8000);
+  const sas = await client.waitForSas(8000);
   client.sendDeviceVerified();
+  if (policy.whenPresent === "ask") writeFileSync(r.helper.sasFile, sas.replace(/\D/g, ""));
   await until(async () => (await client.sysinfo(3000).then(() => true, () => false)) as boolean, 8000, "verified");
   return { r, client };
 }
@@ -75,6 +76,30 @@ describe("pull is confined to the signed-in person's home", () => {
     await refused(client.pull(join(home(r), "innocent.txt")));
     await refused(client.pull(join(home(r), "dir-link", "outside.txt")));
     await refused(client.pull("~/dir-link/data/device.key"));
+  });
+});
+
+describe("a file is asked about by name under ask (review L3)", () => {
+  const ask: DevicePolicy = { ...pol, whenPresent: "ask" };
+  it("the person sees the real path and size, and a no sends nothing", async () => {
+    const { r, client } = await session(["sysinfo", "files_pull"], { helperEnv: { FAKE_HELPER_FILE: "deny" } }, ask);
+    writeFileSync(join(home(r), "notes.txt"), "hello");
+    await expect(client.pull(join(home(r), "notes.txt"))).rejects.toMatchObject({ code: "declined_by_employee" });
+    const asks = r.helper.lines("ask ").filter((l) => l.includes('"t":"file.ask"'));
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toContain("notes.txt");
+    expect(asks[0]).toContain('"size":5');
+  });
+  it("a yes sends the file", async () => {
+    const { r, client } = await session(["sysinfo", "files_pull"], {}, ask);
+    writeFileSync(join(home(r), "notes.txt"), "hello");
+    expect(Buffer.from((await client.pull(join(home(r), "notes.txt"))).data).toString()).toBe("hello");
+  });
+  it("under notify nobody is asked: the policy is the consent", async () => {
+    const { r, client } = await session();
+    writeFileSync(join(home(r), "notes.txt"), "hello");
+    await client.pull(join(home(r), "notes.txt"));
+    expect(r.helper.lines("ask ").some((l) => l.includes("file.ask"))).toBe(false);
   });
 });
 

@@ -169,6 +169,16 @@ pub enum ConsentAnswer {
     TimedOut,
 }
 
+/// "May this file leave the computer?" (unattended `ask`, review L3): one file, as the person will see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRequest {
+    pub technician: String,
+    /// The path as it will be read (the agent has already resolved it) and its size when known.
+    pub path: String,
+    pub size: Option<u64>,
+    pub timeout: std::time::Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SasRequest {
     pub technician: String,
@@ -187,6 +197,10 @@ pub enum SasAnswer {
 pub trait Ui: Send {
     fn consent(&mut self, r: ConsentRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>);
     fn sas(&mut self, r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>);
+    /// Asks about one file. A system without a window answers "no".
+    fn file(&mut self, _r: FileRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>) {
+        done(ConsentAnswer::Denied);
+    }
     /// Shows the tray icon with "Get help". `on_help` gets the problem text the person typed and sent.
     fn tray(&mut self, on_help: Box<dyn Fn(String) + Send + Sync>) -> Result<(), String>;
     fn presence(&mut self) -> crate::presence::PresenceInfo;

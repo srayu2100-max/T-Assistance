@@ -1040,6 +1040,20 @@ fn consent_ask_is_validated_and_one_dialog_at_a_time() {
 }
 
 #[test]
+fn file_ask_is_validated_and_a_system_without_a_window_says_no() {
+    let r = Rig::start(Opts::default());
+    r.hello();
+    r.send(json!({"t":"file.ask","technician":"Anna","timeoutS":60}));
+    wait("an error", || r.last_error().is_some());
+    assert_eq!(r.last_error().as_deref(), Some("bad_message"));
+    // the test double has no file dialog: the default answer is "no" (fail closed)
+    r.send(json!({"t":"file.ask","technician":"Anna","path":"C:\\Users\\x\\a.txt","size":12,"timeoutS":60}));
+    wait("the result", || r.has("file.result"));
+    assert_eq!(r.out.json().into_iter().find(|m| m["t"] == "file.result").unwrap()["allowed"], json!(false));
+    r.finish();
+}
+
+#[test]
 fn control_characters_are_stripped_from_the_dialog_text() {
     let r = Rig::start(Opts::default());
     r.hello();

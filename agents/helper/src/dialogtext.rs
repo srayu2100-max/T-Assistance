@@ -1,7 +1,7 @@
 //! The words of the helper's own windows (design D10: plain language, what is asked and by whom). Platform independent
 //! so the text is tested on any machine; the windows in `win/` and `mac/` only lay it out.
 
-use crate::platform::{ConsentRequest, SasRequest};
+use crate::platform::{ConsentRequest, FileRequest, SasRequest};
 
 /// A capability in the words the person reads.
 pub fn cap_words(cap: &str) -> &'static str {
@@ -36,6 +36,20 @@ pub fn consent_lines(r: &ConsentRequest) -> Vec<String> {
     v.push(format!("If you choose Allow, you will then type a {}-digit security code that they read to you.", r.sas_digits));
     v.push(format!("If you do nothing for {} seconds, or choose Don't allow, the connection is refused.", r.timeout.as_secs()));
     v
+}
+
+pub fn file_title() -> &'static str {
+    "T-Assistance: IT support asks for a file"
+}
+
+/// The lines of the file dialog: who, which file (the real path and the size), and what silence means.
+pub fn file_lines(r: &FileRequest) -> Vec<String> {
+    let size = r.size.map(|n| format!(" ({} bytes)", n)).unwrap_or_default();
+    vec![
+        format!("{} from IT support asks to copy this file from your computer:", r.technician),
+        format!("   {}{}", r.path, size),
+        format!("If you do nothing for {} seconds, or choose Don't send, nothing is sent.", r.timeout.as_secs()),
+    ]
 }
 
 pub fn sas_title() -> &'static str {

@@ -35,6 +35,7 @@ const KNOWN: &[&str] = &[
     "banner.hide",
     "consent.ask",
     "sas.ask",
+    "file.ask",
     "permission.check",
     "permission.request",
     "presence",
@@ -204,6 +205,7 @@ impl Desk {
             },
             "consent.ask" => self.consent_ask(msg)?,
             "sas.ask" => self.sas_ask(msg)?,
+            "file.ask" => self.file_ask(msg)?,
             "presence" => {
                 let p = self.ui.presence();
                 let present = p.console_user.is_some() && !p.locked;
@@ -251,6 +253,34 @@ impl Desk {
                 // Allowed grants exactly what was asked (all of it or none: the dialog lists it and has one Allow button).
                 let granted = if a == ConsentAnswer::Allowed { json!(asked) } else { Value::Null };
                 let _ = out.json(&json!({ "t": "consent.result", "granted": granted }));
+            }),
+        );
+        Ok(())
+    }
+
+    fn file_ask(&mut self, msg: &Value) -> Result<(), ProtoError> {
+        let who = match Self::who_name(msg) {
+            Some(w) => w,
+            None => return self.out.error("bad_message", "file.ask needs a technician"),
+        };
+        let path: String = match str_field(msg, "path") {
+            Some(p) => clean_text(p).chars().take(1000).collect(),
+            None => return self.out.error("bad_message", "file.ask needs a path"),
+        };
+        if path.is_empty() {
+            return self.out.error("bad_message", "file.ask needs a path");
+        }
+        let size = msg.get("size").and_then(Value::as_u64);
+        let secs = msg.get("timeoutS").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return self.out.error("busy", "another dialog is open");
+        }
+        let (out, open) = (self.out.clone(), self.dialog_open.clone());
+        self.ui.file(
+            FileRequest { technician: who, path, size, timeout: Duration::from_secs(secs) },
+            Box::new(move |a| {
+                open.store(false, Ordering::SeqCst);
+                let _ = out.json(&json!({ "t": "file.result", "allowed": a == ConsentAnswer::Allowed }));
             }),
         );
         Ok(())

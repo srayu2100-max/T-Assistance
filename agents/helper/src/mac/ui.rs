@@ -177,6 +177,17 @@ impl Ui for MacUi {
         });
     }
 
+    fn file(&mut self, r: FileRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>) {
+        let _ = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+            let reply = dialog(dialogtext::file_title(), &dialogtext::file_lines(&r).join("\n"), &["Don't send", "Send"], false, r.timeout);
+            done(match reply {
+                Reply::Button { label, .. } if label == "Send" => ConsentAnswer::Allowed,
+                Reply::GaveUp => ConsentAnswer::TimedOut,
+                _ => ConsentAnswer::Denied,
+            });
+        });
+    }
+
     fn sas(&mut self, r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>) {
         let _ = std::thread::Builder::new().name("sas-dialog".into()).spawn(move || {
             let reply = dialog(dialogtext::sas_title(), &dialogtext::sas_lines(&r).join("\n"), &["Cancel", "OK"], true, r.timeout);

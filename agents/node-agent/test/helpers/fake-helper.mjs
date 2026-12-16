@@ -174,6 +174,11 @@ if (process.argv[2] === "devkey") {
       const how = process.env.FAKE_HELPER_CONSENT ?? "grant";
       if (how === "grant") setTimeout(() => out(json({ t: "consent.result", granted: msg.caps })), 20);
       else if (how === "decline") setTimeout(() => out(json({ t: "consent.result", granted: null })), 20);
+    } else if (msg.t === "file.ask") {
+      log(`ask ${JSON.stringify(msg)}`);
+      const how = process.env.FAKE_HELPER_FILE ?? "allow";
+      if (how === "allow") setTimeout(() => out(json({ t: "file.result", allowed: true })), 20);
+      else if (how === "deny") setTimeout(() => out(json({ t: "file.result", allowed: false })), 20);
     } else if (msg.t === "sas.ask") {
       log(`ask ${JSON.stringify(msg)}`);
       const f = process.env.FAKE_HELPER_SAS_FILE;

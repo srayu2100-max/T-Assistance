@@ -68,9 +68,20 @@ export class ServiceUi implements EmployeeUi {
     }
   }
 
-  // The person agreed to the whole set at the dialog (or the policy is `notify`); there is no per-file or per-command question in service mode.
-  approveFile(): Promise<boolean> {
-    return Promise.resolve(true);
+  /**
+   * Under `ask` the person agreed to the set of capabilities, but a file leaving the computer is asked about by name (review L3): the first question of a pull
+   * (the path as requested, no size yet) is answered by the second one, which shows the real path and size. `notify` and `nobody` have no one to ask: the
+   * policy is the consent.
+   */
+  async approveFile(req: { participantName: string; path: string; size?: number }): Promise<boolean> {
+    if (this.ctx.mode !== "ask" || req.size === undefined) return true;
+    const timeoutMs = this.o.askTimeoutMs ?? LIMITS.unattendedAskTimeoutS * 1000;
+    const r = await this.dialog(
+      { t: "file.ask", technician: sanitizeForDisplay(req.participantName, 80), path: sanitizeForDisplay(req.path, 1000), size: req.size, timeoutS: Math.ceil(timeoutMs / 1000) },
+      (m) => m.t === "file.result",
+      timeoutMs + 2000,
+    );
+    return r !== null && r.t === "file.result" && r.allowed === true;
   }
   approveCommand(): Promise<boolean> {
     return Promise.resolve(true);

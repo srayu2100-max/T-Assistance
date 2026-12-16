@@ -123,6 +123,29 @@ describe("the service over time", () => {
     expect(rig.svc.currentState).not.toBeNull();
   });
 
+  it("a flood of bells costs one more poll, not one per bell (review L5)", async () => {
+    rig = await startSvcRig({ service: { intervals: { heartbeatMs: 600_000, pendingMs: 150, presenceMs: 100, enrolWatchMs: 100, trayMs: 100 } } });
+    await rig.bootAndApprove();
+    await new Promise((r) => setTimeout(r, 300));
+    const polls = () => rig!.talio.calls.filter((c) => c.action === "device.poll").length;
+    const before = polls();
+    const bell = rig.talio.devices.get(rig.assetId())!.doorbell;
+    for (let i = 0; i < 200; i++) rig.rt.bell(bell);
+    await until(() => polls() > before, 4000, "a poll");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(polls() - before).toBeLessThanOrEqual(3);
+  });
+
+  it("a doorbell link whose heartbeats are not answered is dropped and rebuilt (review L5)", async () => {
+    rig = await startSvcRig({ service: { realtime: { backoffMs: 50, maxBackoffMs: 100, heartbeatMs: 100 } } });
+    await rig.bootAndApprove();
+    const joins = rig.rt.joins.length;
+    rig.rt.silentHeartbeats = true;
+    await until(() => rig!.rt.joins.length > joins, 4000, "a new join after the silent link was dropped");
+    rig.rt.silentHeartbeats = false;
+    await until(() => rig!.svc.realtimeJoined, 4000, "joined again");
+  });
+
   it("a revoke message in the mailbox does the same", async () => {
     rig = await startSvcRig();
     await rig.bootAndApprove();

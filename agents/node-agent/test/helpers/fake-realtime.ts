@@ -12,6 +12,8 @@ export class FakeRealtime {
   heartbeats = 0;
   /** When set, joins are answered with an error (a wrong key). */
   rejectJoins = false;
+  /** A half-open link: heartbeats are read and never answered. */
+  silentHeartbeats = false;
   url = "";
 
   constructor() {
@@ -26,7 +28,7 @@ export class FakeRealtime {
           ws.send(JSON.stringify({ topic: m.topic, event: "phx_reply", payload: { status: this.rejectJoins ? "error" : "ok", response: {} }, ref: m.ref }));
         } else if (m.event === "heartbeat") {
           this.heartbeats++;
-          ws.send(JSON.stringify({ topic: "phoenix", event: "phx_reply", payload: { status: "ok", response: {} }, ref: m.ref }));
+          if (!this.silentHeartbeats) ws.send(JSON.stringify({ topic: "phoenix", event: "phx_reply", payload: { status: "ok", response: {} }, ref: m.ref }));
         }
       });
     });

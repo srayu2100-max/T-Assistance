@@ -310,6 +310,23 @@ impl Ui for WinUi {
         let _ = spawned;
     }
 
+    fn file(&mut self, r: FileRequest, done: Box<dyn FnOnce(ConsentAnswer) + Send>) {
+        let _ = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+            let (o, _) = run_form(FormSpec {
+                title: dialogtext::file_title().into(),
+                lines: dialogtext::file_lines(&r),
+                edit: None,
+                buttons: vec![(ID_NO, "Don't send".into()), (ID_OK, "Send".into())],
+                timeout: r.timeout,
+            });
+            done(match o {
+                Outcome::Button(ID_OK) => ConsentAnswer::Allowed,
+                Outcome::Timeout => ConsentAnswer::TimedOut,
+                _ => ConsentAnswer::Denied,
+            });
+        });
+    }
+
     fn sas(&mut self, r: SasRequest, done: Box<dyn FnOnce(SasAnswer) + Send>) {
         let _ = std::thread::Builder::new().name("sas-dialog".into()).spawn(move || {
             let (o, text) = run_form(FormSpec {
