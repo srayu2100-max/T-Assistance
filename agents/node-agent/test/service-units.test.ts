@@ -162,7 +162,7 @@ describe("small parsers", () => {
     expect(deskCommand("darwin", "/x/ta-helper", { uid: 501, user: "tester" })!.args).toContain("/usr/bin/sudo");
   });
   it("asUserCommand: Windows quotes the program through runas-user, other platforms need a uid and gid", () => {
-    expect(asUserCommand("win32", "C:\\Program Files\\T\\ta-helper.exe", {}, { file: "C:\\Program Files\\T\\node.exe", args: ["main.mjs", "file-worker"] }).args).toEqual(["runas-user", "--", '"C:\\Program Files\\T\\node.exe"', "main.mjs", "file-worker"]);
+    expect(asUserCommand("win32", "C:\\Program Files\\T\\ta-helper.exe", {}, { file: "C:\\Program Files\\T\\node.exe", args: ["main.mjs", "file-worker"] })!.args).toEqual(["runas-user", "--", '"C:\\Program Files\\T\\node.exe"', "main.mjs", "file-worker"]);
     expect(asUserCommand("linux", "/x", {}, { file: "/n", args: [] })).toBeNull();
     expect(asUserCommand("linux", "/x", { uid: 1, gid: 2 }, { file: "/n", args: ["a"] })).toEqual({ file: "/n", args: ["a"], uid: 1, gid: 2 });
   });
