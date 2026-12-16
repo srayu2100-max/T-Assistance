@@ -40,7 +40,8 @@ describe("unattended MSI (.wxs)", () => {
   });
   it("the service only exists with MODE=unattended, and the deployment files are copied only then", () => {
     expect(wxs).toContain('<Property Id="MODE" Value="attended"');
-    expect(wxs).toContain('<Level Value="1" Condition=\'MODE = "unattended"\' />');
+    // removal must also select the feature, or uninstall leaves the service and files behind (found by the Windows smoke job)
+    expect(wxs).toContain('<Level Value="1" Condition=\'MODE = "unattended" OR REMOVE ~= "ALL"\' />');
     expect(wxs).toContain('<Property Id="ENROLFILE"');
     expect(wxs).toContain('<Property Id="CONFIGFILE"');
     expect(wxs).toMatch(/Action="CopyEnrol"[^>]*Condition='MODE = "unattended" AND ENROLFILE/);

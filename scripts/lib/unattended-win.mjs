@@ -102,7 +102,8 @@ ${compRefs}
       <ComponentRef Id="DataFolder" />
     </Feature>
     <Feature Id="UnattendedService" Title="Unattended support service" Level="0">
-      <Level Value="1" Condition='MODE = "unattended"' />
+      <!-- On removal MODE is back to its default, so without the second term the feature would be left out and the service and files would stay behind. -->
+      <Level Value="1" Condition='MODE = "unattended" OR REMOVE ~= "ALL"' />
       <ComponentRef Id="ServiceHost" />
     </Feature>
   </Package>
