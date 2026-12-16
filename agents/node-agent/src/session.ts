@@ -321,6 +321,7 @@ export class AgentSession {
       }, u.maxMinutes * 60_000);
       this.maxTimer.unref();
     } catch (err) {
+      if (this.ended) return this.result;   // stopped while connecting (the service shut down): nothing more to say or log
       const msg = err instanceof SignalClosed ? "The support server refused the connection." : "Could not reach the support server.";
       this.o.ui.notify({ kind: "warning", text: msg });
       await this.end("error", msg);

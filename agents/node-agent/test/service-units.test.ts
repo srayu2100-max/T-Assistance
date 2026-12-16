@@ -101,7 +101,7 @@ describe("ask: 60 seconds, then refused (fake timers)", () => {
       },
       setStandingBanner: async () => true,
     };
-    const ui = new ServiceUi({ log: { append: () => undefined } as never, present: () => true });
+    const ui = new ServiceUi({ log: { append: () => undefined } as never, signedIn: () => true });
     ui.attachScreen(screen as never);
     ui.ctx = { mode: "ask", caps: ["sysinfo", "shell"], reason: null, company: null };
     let out: unknown;

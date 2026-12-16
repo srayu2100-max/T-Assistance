@@ -107,7 +107,11 @@ export class DeviceService {
 
   private note(what: string, detail: Record<string, string | number | boolean | null> = {}): void {
     this.events.push({ at: this.now(), what });
-    this.o.log.append({ type: `service_${what}`, detail });
+    try {
+      this.o.log.append({ type: `service_${what}`, detail });
+    } catch {
+      /* the local log is a record, not a gate: a full disk or a missing folder must not stop the service */
+    }
   }
   private get iv() {
     const i = this.o.intervals ?? {};
@@ -454,7 +458,7 @@ export class DeviceService {
     }
     this.note("jump_accepted", { sessionId: m.sessionId, mode: d.mode, granted: d.granted.join(","), attended });
     const present = reading.state !== "nobody";
-    const ui = new ServiceUi({ log: this.o.log, askTimeoutMs: this.o.askTimeoutMs, present: () => this.lastReading.state !== "nobody" });
+    const ui = new ServiceUi({ log: this.o.log, askTimeoutMs: this.o.askTimeoutMs, signedIn: () => this.lastReading.user !== null });
     ui.ctx = { mode: d.mode, caps: attended ? d.granted : pol.caps, reason: m.reason, company: m.technician.company ?? null };
     const session = new AgentSession({
       config: this.o.config, ui, home: this.o.home ?? homedir(), log: this.o.log, rtc: this.o.rtc, platform: this.platform, helperPath: this.o.helperPath,

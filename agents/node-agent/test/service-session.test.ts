@@ -82,6 +82,28 @@ describe("who may be reached when", () => {
   });
 });
 
+describe("the banner follows who is signed in, not who is active (review M2)", () => {
+  it("signed in but the screen is locked and idle for hours: the policy treats the computer as unattended, and the banner is still shown", async () => {
+    const r = await boot(pol({ whenNobody: "senior" }));
+    r.presence.info = { ...SIGNED_IN, locked: true, idleS: 7200 };
+    const s = r.jump({ requested: ["sysinfo", "view"], roles: ["senior_technician"] });
+    const { client } = await techConnect(r, s);
+    await client.waitForSas(8000);
+    client.sendDeviceVerified();
+    await until(() => r.helper.lines().some((l) => l.startsWith("recv banner.show")), 8000, "the banner");
+  });
+  it("nobody signed in at all: no banner is shown", async () => {
+    const r = await boot(pol({ whenNobody: "senior" }));
+    r.presence.info = NOBODY_THERE;
+    const s = r.jump({ requested: ["sysinfo"], roles: ["senior_technician"] });
+    const { client } = await techConnect(r, s);
+    await client.waitForSas(8000);
+    client.sendDeviceVerified();
+    await until(async () => (await client.sysinfo(3000).then(() => true, () => false)) as boolean, 8000, "verified");
+    expect(r.helper.lines().some((l) => l.startsWith("recv banner.show"))).toBe(false);
+  });
+});
+
 describe("notify: the banner comes first", () => {
   it("someone present + notify: banner.show before anything else is granted; the person's End button ends the session as ended_by_person", async () => {
     const r = await boot(pol({ whenPresent: "notify" }));
