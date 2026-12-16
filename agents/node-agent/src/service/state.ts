@@ -35,6 +35,8 @@ export interface DeviceState {
   enrolledAt: string;
   /** Epoch ms of the first answer 401 in the current unbroken run of 401s; absent while the server accepts this computer (review M1). */
   unauthorizedSince?: number;
+  /** Monotonic time (ms) spent in the current run of 401s, summed over rounds and restarts. The 30-day rule counts this, never the wall clock (review R4). */
+  unauthorizedMs?: number;
 }
 
 export class StateStore {
@@ -52,6 +54,7 @@ export class StateStore {
         doorbell: typeof v.doorbell === "string" ? v.doorbell : null, connection: v.connection === "standby" ? "standby" : "always", policy: policy?.success ? policy.data : null,
         enrolledAt: typeof v.enrolledAt === "string" ? v.enrolledAt : "",
         ...(Number.isSafeInteger(v.unauthorizedSince) && v.unauthorizedSince! > 0 ? { unauthorizedSince: v.unauthorizedSince! } : {}),
+        ...(Number.isSafeInteger(v.unauthorizedMs) && v.unauthorizedMs! >= 0 ? { unauthorizedMs: v.unauthorizedMs! } : {}),
       };
     } catch {
       return null;

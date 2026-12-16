@@ -93,6 +93,9 @@ export interface WorkerFileIoOptions {
   replyTimeoutMs?: number;
 }
 
+/** One chunk is 16 KiB (22 KiB as base64); the longest reply is a few KiB more. */
+export const MAX_REPLY_LINE = 256 * 1024;
+
 class Channel {
   private next = 1;
   private readonly waiting = new Map<number, { resolve: (m: Record<string, unknown>) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -101,26 +104,45 @@ class Channel {
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly timeoutMs: number,
   ) {
-    const rl = createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      let m: Record<string, unknown>;
-      try {
-        m = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        return;
+    // The worker is the person's own process and may be hostile (injected into): no unbounded line, and no reply that was not asked for.
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buf += chunk;
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        this.onLine(line);
       }
-      const w = this.waiting.get(Number(m.id));
-      if (!w) return;
-      this.waiting.delete(Number(m.id));
-      clearTimeout(w.timer);
-      if (m.ok === true) w.resolve(m);
-      else w.reject(new FileError((typeof m.code === "string" ? m.code : "internal") as ErrorCode, "file worker refused"));
+      if (buf.length > MAX_REPLY_LINE) {
+        buf = "";
+        child.kill("SIGKILL");
+        this.failAll(new FileError("internal", "file worker sent too much"));
+      }
     });
     const fail = () => this.failAll(new FileError("internal", "file worker ended"));
     child.once("exit", fail);
     child.once("error", fail);
     child.stdin.on("error", () => undefined);
     child.stderr.resume();
+  }
+  private onLine(line: string): void {
+    if (line.length > MAX_REPLY_LINE) {
+      this.child.kill("SIGKILL");
+      return this.failAll(new FileError("internal", "file worker sent too much"));
+    }
+    let m: Record<string, unknown>;
+    try {
+      m = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const w = this.waiting.get(Number(m.id));
+    if (!w) return;
+    this.waiting.delete(Number(m.id));
+    clearTimeout(w.timer);
+    if (m.ok === true) w.resolve(m);
+    else w.reject(new FileError((typeof m.code === "string" ? m.code : "internal") as ErrorCode, "file worker refused"));
   }
   private failAll(e: Error): void {
     this.dead ??= e;
@@ -226,10 +248,21 @@ export class WorkerFileIo implements FileIo {
       prepared: r.prepared as PullPrepared,
       chunks: () => ({
         async *[Symbol.asyncIterator]() {
+          let got = 0;
+          const size = (r.prepared as PullPrepared).size;
           for (;;) {
             const n = await ch.call("pull.next");
-            if (n.done === true) return;
-            yield Buffer.from(String(n.data), "base64");
+            if (n.done === true) {
+              if (got !== size) throw new FileError("hash_mismatch", "The file ended before its size");
+              return;
+            }
+            const b = Buffer.from(String(n.data), "base64");
+            got += b.length;
+            if (got > size) {
+              ch.close();
+              throw new FileError("too_large", "The worker sent more than the file's size");
+            }
+            yield b;
           }
         },
       }),

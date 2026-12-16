@@ -44,19 +44,27 @@ describe("the service over time", () => {
 
   it("a 401 (removed or disabled: the server cannot tell them apart) keeps the key; an unbroken run of 30 days of 401s clears the enrolment", async () => {
     let clock = Date.now();
-    rig = await startSvcRig({ service: { now: () => clock } });
+    let mono = 0;
+    rig = await startSvcRig({ service: { now: () => clock, monotonic: () => mono } });
     await rig.bootAndApprove();
     rig.talio.remove(rig.assetId());
     await until(() => rig!.svc.currentState?.unauthorizedSince !== undefined, 8000, "401 noticed");
     expect(existsSync(join(rig.dataDir, "state.json"))).toBe(true);
     expect(rig.key.exists).toBe(true);
     await until(() => !rig!.svc.realtimeJoined, 4000, "doorbell left");
-    // days later it is still not cleared, a month later it is
-    clock += 29 * 86_400_000;
+    // the wall clock jumping a year forward changes nothing (review R4)
+    clock += 365 * 86_400_000;
     await new Promise((r) => setTimeout(r, 900));
     expect(rig.svc.currentState).not.toBeNull();
     expect(rig.key.exists).toBe(true);
-    clock += 2 * 86_400_000;
+    // 29 days of monotonic time in 401 rounds: not yet; two more days: cleared
+    for (let d = 0; d < 29; d++) {
+      mono += 86_400_000;
+      await new Promise((r) => setTimeout(r, 450));
+    }
+    expect(rig.svc.currentState).not.toBeNull();
+    expect(rig.key.exists).toBe(true);
+    mono += 2 * 86_400_000;
     await until(() => rig!.svc.currentState === null, 8000, "state cleared");
     expect(existsSync(join(rig.dataDir, "state.json"))).toBe(false);
     expect(rig.key.exists).toBe(false);

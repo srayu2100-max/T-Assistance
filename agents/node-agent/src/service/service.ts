@@ -53,6 +53,8 @@ export interface DeviceServiceOptions {
   helperSpawn?: SpawnFn;
   helperEnv?: NodeJS.ProcessEnv;
   now?: () => number;
+  /** Monotonic milliseconds (default `performance.now`); tests move it. */
+  monotonic?: () => number;
   /** Test hooks for the session each Jump starts (SAS limits, DTLS identity, timeouts, a fake shell). */
   sessionOptions?: Partial<AgentSessionOptions>;
   askTimeoutMs?: number;
@@ -84,12 +86,14 @@ export class DeviceService {
   private local: UnattendedConfig | undefined;
   private readonly platform: NodeJS.Platform;
   private readonly now: () => number;
+  private readonly mono: () => number;
   /** For tests and the status line. */
   readonly events: Array<{ at: number; what: string }> = [];
 
   constructor(private readonly o: DeviceServiceOptions) {
     this.platform = o.platform ?? process.platform;
     this.now = o.now ?? Date.now;
+    this.mono = o.monotonic ?? (() => performance.now());
     this.store = new StateStore(join(o.dataDir, "state.json"));
     this.runas = o.runas ?? new ConsoleUserRunAs(o.presence);
     this.local = o.config.unattended;
@@ -335,7 +339,8 @@ export class DeviceService {
       hb = await client.state();
     }
     if (this.state?.unauthorizedSince !== undefined) {
-      const { unauthorizedSince: _gone, ...rest } = this.state;
+      const { unauthorizedSince: _gone, unauthorizedMs: _ms, ...rest } = this.state;
+      this.lastUnauthorizedMono = undefined;
       this.store.save((this.state = rest));
       this.note("authorized_again");
     }
@@ -511,21 +516,27 @@ export class DeviceService {
    */
   async unauthorized(): Promise<number> {
     if (!this.state) return this.iv.heartbeatMs;
-    const now = this.now();
-    const since = this.state.unauthorizedSince ?? now;
-    if (this.state.unauthorizedSince === undefined) {
-      this.store.save((this.state = { ...this.state, unauthorizedSince: since }));
-      this.note("unauthorized", { since: new Date(since).toISOString() });
+    const mono = this.mono();
+    const first = this.state.unauthorizedSince === undefined;
+    // Time spent in 401s is summed from a monotonic clock, a round at a time (at most a day per round, and nothing for the first round after a restart):
+    // a wall-clock jump, forward or back, changes nothing (review R4).
+    const delta = first || this.lastUnauthorizedMono === undefined ? 0 : Math.min(Math.max(0, mono - this.lastUnauthorizedMono), 86_400_000);
+    this.lastUnauthorizedMono = mono;
+    const total = (this.state.unauthorizedMs ?? 0) + delta;
+    this.store.save((this.state = { ...this.state, unauthorizedSince: this.state.unauthorizedSince ?? this.now(), unauthorizedMs: total }));
+    if (first) {
+      this.note("unauthorized", { since: new Date(this.state.unauthorizedSince!).toISOString() });
       this.ringOff();
       await this.session?.end("policy", "revoked").catch(() => undefined);
       this.session = undefined;
     }
-    if (now - since >= UNAUTHORIZED_CLEAR_MS) {
+    if (total >= UNAUTHORIZED_CLEAR_MS) {
       await this.revoked(`the server has not accepted this computer for ${UNAUTHORIZED_CLEAR_DAYS} days`);
       return this.iv.enrolWatchMs;
     }
     return this.iv.heartbeatMs;
   }
+  private lastUnauthorizedMono?: number;
 
   // ---------------------------------------------------------------------- revoked
   /** Removed, disabled or revoked: stop everything, forget everything, and go back to waiting for an enrol.json. The key is destroyed so a new enrolment makes a new one. */

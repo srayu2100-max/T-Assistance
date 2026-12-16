@@ -148,6 +148,38 @@ jobs:
           name: agent-unattended-pkg
           path: dist-unattended/*.pkg
 
+  # The same kind of proof on macOS: the built pkg installs, its launchd files have the right owner and mode, and the daemon is loaded.
+  smoke-mac:
+    needs: unattended-mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-unattended-pkg
+          path: pkg
+      - name: Install, check ownership and the loaded daemon, uninstall
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          PKG="$(ls pkg/*.pkg | head -1)"
+          LABEL=cloud.talioenterprisesuite.tassist.agent.service
+          DIR="/Library/Application Support/T-Assistance"
+          # a made-up configuration next to the agent is what an MDM profile would deliver; the server cannot be reached, so enrolment waits
+          sudo installer -pkg "$PKG" -target / -verboseR
+          PLIST="/Library/LaunchDaemons/$LABEL.plist"
+          [ "$(stat -f '%Su:%Sg %Lp' "$PLIST")" = "root:wheel 644" ] || fail "daemon plist owner or mode: $(stat -f '%Su:%Sg %Lp' "$PLIST")"
+          APLIST="/Library/LaunchAgents/cloud.talioenterprisesuite.tassist.agent.tray.plist"
+          [ "$(stat -f '%Su:%Sg %Lp' "$APLIST")" = "root:wheel 644" ] || fail "agent plist owner or mode: $(stat -f '%Su:%Sg %Lp' "$APLIST")"
+          plutil -lint "$PLIST" "$APLIST"
+          sudo launchctl print "system/$LABEL" | head -20 || fail "the daemon is not loaded"
+          for f in "$DIR/agent/ta-helper" "$DIR/agent/node/node"; do
+            [ "$(stat -f '%Su' "$f")" = "root" ] || fail "$f is not owned by root"
+            [ "$(( 0$(stat -f '%Lp' "$f") & 022 ))" = "0" ] || fail "$f is writable by others"
+          done
+          lipo -archs "$DIR/agent/ta-helper" | grep -q "x86_64 arm64" || fail "ta-helper is not universal"
+          [ "$(stat -f '%Su:%Lp' "$DIR/help" 2>/dev/null || echo none)" != "none" ] || echo "help spool is made at the first run"
+          sudo launchctl bootout "system/$LABEL" || true
+
   package:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
