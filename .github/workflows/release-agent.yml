@@ -21,12 +21,76 @@ on:
   push:
     tags: ["v*-agent"]
   workflow_dispatch:
+  # A pull request that touches the agent builds the unattended Windows MSI and the universal Mac pkg (no release): download them from the run's artifacts.
+  pull_request:
+    paths: ["agents/node-agent/**", "agents/helper/**", "packages/protocol/**", "scripts/**", ".github/workflows/release-agent.yml"]
 
 permissions:
   contents: write
 
 jobs:
+  unattended-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo build --release --locked --manifest-path agents/Cargo.toml -p ta-helper
+      - run: dotnet tool install --global wix
+      - run: wix extension add --global WixToolset.Util.wixext
+      - name: Stage the agent (package, unzip, add the helper)
+        shell: bash
+        run: |
+          npm run package:agent -- --platform win-x64 --out dist-packages
+          mkdir stage && unzip -q dist-packages/*win-x64*.zip -d unz
+          cp -r unz/*/* stage/
+          cp agents/target/release/ta-helper.exe stage/ta-helper.exe
+      - name: Build the unattended MSI
+        shell: bash
+        run: node scripts/build-unattended.mjs --platform win --stage stage --out dist-unattended
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-unattended-msi
+          path: dist-unattended/*.msi
+
+  unattended-mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the universal helper
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MACOSX_DEPLOYMENT_TARGET=13.3
+          cargo build --release --locked --manifest-path agents/Cargo.toml --target aarch64-apple-darwin -p ta-helper
+          cargo build --release --locked --manifest-path agents/Cargo.toml --target x86_64-apple-darwin -p ta-helper
+          lipo -create -output ta-helper agents/target/aarch64-apple-darwin/release/ta-helper agents/target/x86_64-apple-darwin/release/ta-helper
+          lipo -archs ta-helper | grep -q "x86_64 arm64"
+      - name: Stage the agent (one universal package; both architectures are checked)
+        run: |
+          npm run package:agent -- --platform mac-universal --mac-helper "$PWD/ta-helper" --out dist-packages
+          mkdir unz stage && unzip -q dist-packages/*mac*.zip -d unz
+          RES="$(ls -d unz/*/*.app/Contents/Resources unz/*.app/Contents/Resources 2>/dev/null | head -1)"
+          cp -R "$RES/node" "$RES/app" "$RES/agent.config.json" stage/
+          cp ta-helper stage/ta-helper
+          lipo -archs stage/ta-helper | grep -q "x86_64 arm64"
+          lipo -archs stage/node/node | grep -q "x86_64 arm64"
+      - name: Build the unattended pkg
+        run: node scripts/build-unattended.mjs --platform mac --stage stage --out dist-unattended
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-unattended-pkg
+          path: dist-unattended/*.pkg
+
   package:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
