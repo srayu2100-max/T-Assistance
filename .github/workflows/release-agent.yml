@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           npm run package:agent -- --platform win-x64 --out dist-packages
-          mkdir stage && unzip -q dist-packages/*win-x64*.zip -d unz
+          mkdir stage unz && /c/Windows/System32/tar.exe -xf dist-packages/*win-x64*.zip -C unz
           cp -r unz/*/* stage/
           cp agents/target/release/ta-helper.exe stage/ta-helper.exe
       - name: Build the unattended MSI
@@ -61,7 +61,8 @@ jobs:
           path: dist-unattended/*.msi
 
   unattended-mac:
-    runs-on: macos-14
+    # macos-14 is not available to this account ("configuration macos-14-arm64-us-default is not supported"); macos-latest is, as the console release uses it.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
