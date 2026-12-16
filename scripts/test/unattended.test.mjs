@@ -48,9 +48,11 @@ describe("unattended MSI (.wxs)", () => {
     expect(wxs).toContain("[DATADIR]enrol.json");
   });
   it("the data folder belongs to SYSTEM and Administrators", () => {
-    expect(wxs).toMatch(/PermissionEx User="SYSTEM"/);
-    expect(wxs).toMatch(/PermissionEx User="Administrators"/);
-    expect(wxs).not.toMatch(/PermissionEx User="(Everyone|Users)"/);
+    expect(wxs).toMatch(/icacls\.exe" "\[DATADIR\]\." \/inheritance:r \/grant:r \*S-1-5-18:\(OI\)\(CI\)F \*S-1-5-32-544:\(OI\)\(CI\)F/);
+    expect(wxs).not.toMatch(/PermissionEx/);
+    expect(wxs).not.toMatch(/\((Everyone|Users)\)|S-1-1-0|S-1-5-32-545/);
+    // closed before anything is copied into the folder
+    expect(wxs.indexOf('Action="CloseDataDir"')).toBeLessThan(wxs.indexOf('Action="CopyEnrol" After'));
   });
   it("has every staged file once and refuses a bad version or a missing helper", () => {
     for (const f of files) expect(wxs).toContain(f.split("/").pop().replace(/\//g, "\\"));

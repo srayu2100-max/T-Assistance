@@ -174,6 +174,18 @@ impl Protect for Dpapi {
         check_acl(dir, PathKind::Dir)
     }
 
+    fn purge_untrusted(&self, dir: &Path) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        for e in entries.flatten() {
+            let p = e.path();
+            if check_owner_only(&p).is_err() {
+                let gone = if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                gone.map_err(|e| format!("cannot remove {}, which was not made by the service: {e}", p.display()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn check_private(&self, path: &Path, kind: PathKind) -> Result<(), String> {
         check_acl(path, kind)
     }

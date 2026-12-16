@@ -72,10 +72,7 @@ ${dirXml(tree, "        ")}      </Directory>
 
     <!-- The data folder (enrol.json, state, logs) is for SYSTEM and Administrators only. -->
     <Component Id="DataFolder" Directory="DATADIR" Guid="${guidOf("datafolder")}">
-      <CreateFolder>
-        <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-        <util:PermissionEx User="Administrators" GenericAll="yes" />
-      </CreateFolder>
+      <CreateFolder />
     </Component>
 
     <!-- The service: a copy of the helper (ta-service.exe) so that the helper itself stays installed in the attended mode too. -->
@@ -88,11 +85,15 @@ ${dirXml(tree, "        ")}      </Directory>
       <ServiceControl Id="TAssistAgentCtl" Name="${SERVICE_NAME}" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
     </Component>
 
+    <!-- A WiX permission entry only ADDS access entries; the inherited ones from %ProgramData% (Users may write, CREATOR OWNER full) would stay. icacls removes inheritance and
+         leaves SYSTEM and Administrators only. The service closes the folder again itself at every start (ta-helper devkey check). -->
+    <CustomAction Id="CloseDataDir" Directory="DATADIR" ExeCommand='"[SystemFolder]icacls.exe" "[DATADIR]." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F' Execute="deferred" Impersonate="no" Return="check" />
     <!-- Deployment files, only in unattended mode and only when the property was given. Deferred, as SYSTEM. -->
     <CustomAction Id="CopyEnrol" Directory="DATADIR" ExeCommand='"[SystemFolder]cmd.exe" /c copy /y "[ENROLFILE]" "[DATADIR]enrol.json"' Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="CopyConfig" Directory="INSTALLFOLDER" ExeCommand='"[SystemFolder]cmd.exe" /c copy /y "[CONFIGFILE]" "[INSTALLFOLDER]agent.config.json"' Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
-      <Custom Action="CopyConfig" After="InstallFiles" Condition='MODE = "unattended" AND CONFIGFILE &lt;&gt; "" AND NOT REMOVE' />
+      <Custom Action="CloseDataDir" After="InstallFiles" Condition='NOT REMOVE' />
+      <Custom Action="CopyConfig" After="CloseDataDir" Condition='MODE = "unattended" AND CONFIGFILE &lt;&gt; "" AND NOT REMOVE' />
       <Custom Action="CopyEnrol" After="CopyConfig" Condition='MODE = "unattended" AND ENROLFILE &lt;&gt; "" AND NOT REMOVE' />
     </InstallExecuteSequence>
 

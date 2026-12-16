@@ -55,6 +55,11 @@ pub trait Protect {
     fn secure_dir(&self, _dir: &Path) -> Result<(), String> {
         Ok(())
     }
+    /// Called at service start after `secure_dir`: whatever in the folder was not made by SYSTEM or Administrators (a file a user planted before the
+    /// folder was closed) is removed. Windows only.
+    fn purge_untrusted(&self, _dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
     /// Called every time before the key is read: the folder and the file are still private. Windows: owner is SYSTEM or
     /// Administrators and nobody else has write access to the folder (or any access to the file).
     fn check_private(&self, _path: &Path, _kind: PathKind) -> Result<(), String> {
@@ -145,6 +150,15 @@ impl<P: Protect> KeyFile<P> {
         SigningKey::from_slice(&plain).map(Some).map_err(|_| "the key file is damaged".to_string())
     }
 
+    /// Service start: close the folder (protected ACL, owner checked), remove what is not trusted, then check everything. Makes the folder when it is missing.
+    pub fn secure_and_check(&self) -> Result<(), String> {
+        if let Some(dir) = self.path.parent() {
+            self.protect.secure_dir(dir)?;
+            self.protect.purge_untrusted(dir)?;
+        }
+        self.check_private()
+    }
+
     /// The folder and the key file (when there is one) are still private to SYSTEM and Administrators. Creates nothing.
     pub fn check_private(&self) -> Result<(), String> {
         if let Some(dir) = self.path.parent() {
@@ -230,7 +244,7 @@ pub fn run<P: Protect>(sub: &str, store: &KeyFile<P>, stdin: &mut dyn Read, stdo
                 Err(e) => fail(stdout, &e),
             }
         }
-        "check" => match store.check_private() {
+        "check" => match store.secure_and_check() {
             Ok(()) => {
                 let _ = writeln!(stdout, r#"{{"ok":true}}"#);
                 0
@@ -439,6 +453,17 @@ mod tests {
         let planted = KeyFile { path: d.join("planted").join("device.key"), protect: Guard { dir_secured: Default::default(), private: false }, check_mode: false };
         assert_eq!(run("init", &planted, &mut Cursor::new(Vec::new()), &mut Vec::new()), 1);
         assert!(!planted.path.exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn check_secures_the_folder_first_and_refuses_when_that_fails() {
+        let d = tmpdir("i");
+        let ok = KeyFile { path: d.join("sub").join("device.key"), protect: Guard { dir_secured: Default::default(), private: true }, check_mode: false };
+        assert_eq!(run("check", &ok, &mut Cursor::new(Vec::new()), &mut Vec::new()), 0);
+        assert_eq!(ok.protect.dir_secured.get(), 1, "secure_dir ran before the check");
+        let bad = KeyFile { path: d.join("sub").join("device.key"), protect: Guard { dir_secured: Default::default(), private: false }, check_mode: false };
+        assert_eq!(run("check", &bad, &mut Cursor::new(Vec::new()), &mut Vec::new()), 1);
         fs::remove_dir_all(d).unwrap();
     }
 
