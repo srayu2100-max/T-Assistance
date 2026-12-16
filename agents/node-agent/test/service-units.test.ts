@@ -221,6 +221,18 @@ describe("the device key behind ta-helper devkey (fake helper)", () => {
     const again = new HelperDeviceKey(join(dir, "ta-helper"), { spawn: fakeSpawn({ FAKE_HELPER_KEYFILE: join(dir, "key.json") }) });
     expect((await again.publicKey()).x).not.toBe(jwk.x);
   });
+  it("check passes, and a data folder the helper calls unsafe is reported with its reason (the service then does not start)", async () => {
+    const dir = mk();
+    const ok = new HelperDeviceKey(join(dir, "ta-helper"), { spawn: fakeSpawn({ FAKE_HELPER_KEYFILE: join(dir, "key.json") }) });
+    await expect(ok.check()).resolves.toBeUndefined();
+    const bad = new HelperDeviceKey(join(dir, "ta-helper"), { spawn: fakeSpawn({ FAKE_HELPER_KEYFILE: join(dir, "key.json"), FAKE_HELPER_CHECK: "refuse" }) });
+    await expect(bad.check()).rejects.toThrow(/writable by others/);
+  });
+  it("an unattended config without the company's tenant key is refused (review M4)", () => {
+    const base = { serverUrl: "https://x.example/functions/v1/talio-tassist", transport: "talio", unattended: { maxCaps: ["sysinfo"], allowWhenNobody: true } };
+    expect(() => loadAgentConfig({ fileContents: base, env: {}, home: "/h" })).toThrow(/tenant/);
+    expect(loadAgentConfig({ fileContents: { ...base, tenant: "AAAAAAAAAAAAAAAA" }, env: {}, home: "/h" }).unattended).toBeDefined();
+  });
   it("MemDeviceKey signs the same way", async () => {
     const k = new MemDeviceKey();
     const sig = await k.sign(new TextEncoder().encode(deviceCommitMessage("s", "p", "d".repeat(64))));

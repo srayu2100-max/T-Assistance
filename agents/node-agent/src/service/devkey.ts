@@ -16,6 +16,8 @@ export interface DeviceKey {
   sign(data: Uint8Array): Promise<Uint8Array>;
   /** Removes the key (the computer was removed on the server: a new enrolment makes a new key). */
   destroy(): Promise<void>;
+  /** The key's folder and file are still private (Windows: owner and access list). Throws when they are not; makes nothing. Absent in tests. */
+  check?(): Promise<void>;
 }
 
 export class DeviceKeyError extends Error {
@@ -37,7 +39,7 @@ export class HelperDeviceKey implements DeviceKey {
     assertAbsoluteHelperPath(helperPath);
   }
 
-  private run(sub: "init" | "sign" | "delete", stdin?: Uint8Array): Promise<Record<string, unknown>> {
+  private run(sub: "init" | "sign" | "delete" | "check", stdin?: Uint8Array): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       const spawnFn = this.o.spawn ?? (nodeSpawn as SpawnFn);
       let child: ChildProcess;
@@ -71,7 +73,16 @@ export class HelperDeviceKey implements DeviceKey {
       child.on("error", (e) => finish(() => reject(new DeviceKeyError(`the helper's key command failed: ${e.message}`))));
       child.on("close", (code) =>
         finish(() => {
-          if (code !== 0) return reject(new DeviceKeyError(`the helper's key command failed (exit ${code})`));
+          if (code !== 0) {
+            let why = "";
+            try {
+              const v = JSON.parse(out.trim().split("\n").pop() ?? "") as { error?: unknown };
+              if (typeof v.error === "string") why = `: ${v.error.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}`;
+            } catch {
+              /* no reason given */
+            }
+            return reject(new DeviceKeyError(`the helper's key command failed (exit ${code})${why}`));
+          }
           try {
             const v = JSON.parse(out.trim().split("\n").pop() ?? "") as unknown;
             if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("not an object");
@@ -104,6 +115,10 @@ export class HelperDeviceKey implements DeviceKey {
     const r = await this.run("sign", data);
     if (typeof r.sig !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(r.sig)) throw new DeviceKeyError("the helper returned a signature of the wrong shape");
     return new Uint8Array(Buffer.from(r.sig, "base64url"));
+  }
+
+  async check(): Promise<void> {
+    await this.run("check");
   }
 
   async destroy(): Promise<void> {

@@ -25,9 +25,16 @@ export async function runService(argv: string[], bundledConfig: string): Promise
   const helperPath = resolveHelperPath(config, file);
   if (!helperPath) return fail("the service needs the helper (helperPath)");
   const { RTCPeerConnection } = (await import("node-datachannel/polyfill")) as unknown as { RTCPeerConnection: new (c?: RTCConfiguration) => RTCPeerConnection };
+  const key = new HelperDeviceKey(helperPath);
+  // The data folder and the key must be private to SYSTEM/root before anything is read from or written to them; otherwise the service does not start.
+  try {
+    await key.check();
+  } catch (e) {
+    return fail(`the data folder is not safe to use: ${e instanceof Error ? e.message : String(e)}`);
+  }
   const log = new LocalLog(serviceLogDir());
   const svc = new DeviceService({
-    config, configFile: file, dataDir, log, helperPath, key: new HelperDeviceKey(helperPath), presence: new HelperPresence(helperPath), rtc: RTCPeerConnection,
+    config, configFile: file, dataDir, log, helperPath, key, presence: new HelperPresence(helperPath), rtc: RTCPeerConnection,
   });
   let stopping = false;
   for (const sig of ["SIGINT", "SIGTERM"] as const) {

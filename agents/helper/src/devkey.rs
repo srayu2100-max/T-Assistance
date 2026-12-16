@@ -50,6 +50,22 @@ pub trait Protect {
     fn secure_file(&self, _path: &Path) -> Result<(), String> {
         Ok(())
     }
+    /// Called before the key is made: the folder that will hold it exists and only SYSTEM and Administrators can change it.
+    /// Windows: refuses a folder somebody else made (its owner is not SYSTEM or Administrators), then sets a protected ACL.
+    fn secure_dir(&self, _dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// Called every time before the key is read: the folder and the file are still private. Windows: owner is SYSTEM or
+    /// Administrators and nobody else has write access to the folder (or any access to the file).
+    fn check_private(&self, _path: &Path, _kind: PathKind) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PathKind {
+    Dir,
+    File,
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -121,6 +137,7 @@ impl<P: Protect> KeyFile<P> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("cannot read the key file: {e}")),
         };
+        self.check_private()?;
         if self.check_mode {
             mode_ok(&self.path)?;
         }
@@ -128,10 +145,26 @@ impl<P: Protect> KeyFile<P> {
         SigningKey::from_slice(&plain).map(Some).map_err(|_| "the key file is damaged".to_string())
     }
 
+    /// The folder and the key file (when there is one) are still private to SYSTEM and Administrators. Creates nothing.
+    pub fn check_private(&self) -> Result<(), String> {
+        if let Some(dir) = self.path.parent() {
+            if dir.exists() {
+                self.protect.check_private(dir, PathKind::Dir)?;
+            }
+        }
+        if self.path.exists() {
+            self.protect.check_private(&self.path, PathKind::File)?;
+        }
+        Ok(())
+    }
+
     /// The key that is there, or a new one.
     pub fn load_or_create(&self) -> Result<SigningKey, String> {
         if let Some(k) = self.load()? {
             return Ok(k);
+        }
+        if let Some(dir) = self.path.parent() {
+            self.protect.secure_dir(dir)?;
         }
         let key = SigningKey::random(&mut rand_core::OsRng);
         let wrapped = self.protect.wrap(&key.to_bytes()[..])?;
@@ -197,6 +230,13 @@ pub fn run<P: Protect>(sub: &str, store: &KeyFile<P>, stdin: &mut dyn Read, stdo
                 Err(e) => fail(stdout, &e),
             }
         }
+        "check" => match store.check_private() {
+            Ok(()) => {
+                let _ = writeln!(stdout, r#"{{"ok":true}}"#);
+                0
+            }
+            Err(e) => fail(stdout, &e),
+        },
         "delete" => match store.delete() {
             Ok(()) => {
                 let _ = writeln!(stdout, r#"{{"ok":true}}"#);
@@ -204,7 +244,7 @@ pub fn run<P: Protect>(sub: &str, store: &KeyFile<P>, stdin: &mut dyn Read, stdo
             }
             Err(e) => fail(stdout, &e),
         },
-        _ => fail(stdout, "usage: ta-helper devkey init | sign | delete"),
+        _ => fail(stdout, "usage: ta-helper devkey init | sign | check | delete"),
     }
 }
 
@@ -356,6 +396,58 @@ mod tests {
     fn unknown_subcommand_is_usage() {
         let d = tmpdir("f");
         assert_eq!(call(&store(&d), "dance", b"").0, 1);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A protection that records what it was asked and can say "not private" (what the Windows ACL check does for a folder a user made).
+    struct Guard {
+        dir_secured: std::cell::Cell<u32>,
+        private: bool,
+    }
+    impl Protect for Guard {
+        fn wrap(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(plain.to_vec())
+        }
+        fn unwrap(&self, blob: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(blob.to_vec())
+        }
+        fn secure_dir(&self, _dir: &Path) -> Result<(), String> {
+            self.dir_secured.set(self.dir_secured.get() + 1);
+            if self.private { Ok(()) } else { Err("the data folder was not made by the service".into()) }
+        }
+        fn check_private(&self, _p: &Path, _k: PathKind) -> Result<(), String> {
+            if self.private { Ok(()) } else { Err("the data folder is writable by others".into()) }
+        }
+    }
+
+    #[test]
+    fn the_folder_is_secured_before_a_key_is_made_and_a_folder_that_is_not_private_refuses_everything() {
+        let d = tmpdir("g");
+        let ok = KeyFile { path: d.join("sub").join("device.key"), protect: Guard { dir_secured: Default::default(), private: true }, check_mode: false };
+        let mut out = Vec::new();
+        assert_eq!(run("init", &ok, &mut Cursor::new(Vec::new()), &mut out), 0);
+        assert_eq!(ok.protect.dir_secured.get(), 1);
+        // the same key file, now judged not private: sign, check and init all refuse
+        let bad = KeyFile { path: ok.path.clone(), protect: Guard { dir_secured: Default::default(), private: false }, check_mode: false };
+        for sub in ["sign", "check", "init"] {
+            let mut o = Vec::new();
+            assert_eq!(run(sub, &bad, &mut Cursor::new(b"data".to_vec()), &mut o), 1, "{sub}");
+            assert!(String::from_utf8(o).unwrap().contains("error"), "{sub}");
+        }
+        assert!(ok.path.exists(), "a refused key is not deleted");
+        // a new key is not made in a folder somebody else made
+        let planted = KeyFile { path: d.join("planted").join("device.key"), protect: Guard { dir_secured: Default::default(), private: false }, check_mode: false };
+        assert_eq!(run("init", &planted, &mut Cursor::new(Vec::new()), &mut Vec::new()), 1);
+        assert!(!planted.path.exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn check_creates_nothing_and_passes_on_a_missing_folder() {
+        let d = tmpdir("h");
+        let s = store(&d);
+        assert_eq!(call(&s, "check", b"").0, 0);
+        assert!(!s.path.exists());
         fs::remove_dir_all(d).unwrap();
     }
 }

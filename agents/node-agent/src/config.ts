@@ -160,6 +160,8 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
   let unattended: UnattendedConfig | undefined;
   if (file.unattended !== undefined) {
     if (transport !== "talio") throw new ConfigError("unattended is only used with transport talio");
+    // The tenant key says which company this computer belongs to: a service that could enrol with any company's file would be one stolen enrol.json away from joining a stranger's server account.
+    if (!tenant) throw new ConfigError("unattended needs the company's 16 character tenant key in agent.config.json");
     unattended = parseUnattended(file.unattended, production);
   }
   return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir, helperPath, ...(unattended ? { unattended } : {}) };

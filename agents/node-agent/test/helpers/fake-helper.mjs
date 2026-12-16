@@ -69,6 +69,10 @@ if (process.argv[2] === "devkey") {
       const sig = cryptoSign("sha256", data, { key, dsaEncoding: "ieee-p1363" });
       process.stdout.write(JSON.stringify({ sig: sig.toString("base64url") }) + "\n");
     });
+  } else if (sub === "check") {
+    // FAKE_HELPER_CHECK=refuse: the data folder is writable by others (the Windows ACL check)
+    if (process.env.FAKE_HELPER_CHECK === "refuse") { process.stdout.write(JSON.stringify({ error: "the data folder is writable by others" }) + "\n"); process.exit(1); }
+    process.stdout.write(JSON.stringify({ ok: true }) + "\n");
   } else if (sub === "delete") {
     rmSync(f, { force: true });
     process.stdout.write(JSON.stringify({ ok: true }) + "\n");

@@ -52,4 +52,8 @@ Remote control needs **Accessibility**; screen viewing needs **Screen Recording*
 ## Notes
 
 * The unattended rules are enforced on the Mac itself: the server's policy is cut down by `agent.config.json`.
-* Idle/lock detection, the banner and the consent dialog run in the signed-in person's session; with nobody signed in only the policy for "nobody present" applies (and by default it refuses).
+* The package installs the binaries under `/Library/Application Support/T-Assistance/agent` and two launchd jobs (`cloud.talioenterprisesuite.tassist.agent.service` as root and `...agent.tray` per user), not an `.app` in `/Applications`; Screen Recording and Accessibility are therefore granted to the helper binary by the PPPC profile above. (Design D11 sketched an `.app`; this is the accepted layout until the owner decides otherwise.)
+* Everything that touches the person (the banner, the consent dialog, screen capture, input, file transfer, shell) runs as the signed-in person (`launchctl asuser <uid> sudo -u <user>`), never as root in the person's session.
+* If the server answers "not authorised" (a removed or a disabled computer), the agent keeps its key and asks again every 15 minutes; only 30 days of unbroken refusals clear the enrolment.
+* The `agent.config.json` must hold your company's `tenant` key, or the service refuses to start.
+* Idle/lock detection, the banner and the consent dialog run in the signed-in person's session; the banner is shown whenever anyone is signed in; with nobody signed in only the policy for "nobody present" applies (and by default it refuses).
