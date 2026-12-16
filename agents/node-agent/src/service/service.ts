@@ -5,7 +5,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { EnrolFileSchema, LIMITS, sanitizeForLog, type Capability, type DevicePolicy, type EnrolFile, type TaDeviceMailMsg } from "@t-assistance/protocol";
+import { EnrolFileSchema, LIMITS, sanitizeForLog, type Capability, type DevicePolicy, type EnrolFile, type TaDeviceMailMsg, type TaDeviceState } from "@t-assistance/protocol";
 import type { PeerConnectionCtor } from "@t-assistance/rtc-client";
 import type { AgentConfig, UnattendedConfig } from "../config.js";
 import type { SpawnFn } from "../helper.js";
@@ -62,6 +62,9 @@ export interface DeviceServiceOptions {
 }
 
 const RETRY_MS = 30_000;
+/** An unbroken run of 401s this long clears the enrolment (see `unauthorized`). */
+export const UNAUTHORIZED_CLEAR_DAYS = 30;
+const UNAUTHORIZED_CLEAR_MS = UNAUTHORIZED_CLEAR_DAYS * 86_400_000;
 
 export class DeviceService {
   private readonly store: StateStore;
@@ -184,7 +187,7 @@ export class DeviceService {
       if (!this.state) next = await this.enrolStep();
       else next = await this.deviceStep();
     } catch (e) {
-      if (e instanceof DeviceRevokedError) await this.revoked("the server no longer accepts this computer");
+      if (e instanceof DeviceRevokedError) next = await this.unauthorized();
       else {
         this.note("error", { error: sanitizeForLog(String(e), 200) });
         next = e instanceof DeviceRequestError && e.retryAfterSeconds ? e.retryAfterSeconds * 1000 : RETRY_MS;
@@ -302,16 +305,45 @@ export class DeviceService {
     this.anonKey ??= this.local?.anonKey ?? null;
   }
 
+  private osLabel?: string;
+  /** The real operating system name ("Windows 11 Pro", "macOS 14.5"), as the facts report it: Talio shows it, not "win32". Read once. */
+  private async osName(): Promise<string> {
+    if (this.osLabel === undefined) {
+      try {
+        this.osLabel = (await (this.o.facts ?? (() => collectFacts({ platform: this.platform })))()).os;
+      } catch {
+        this.osLabel = this.platform === "win32" ? "Windows" : this.platform === "darwin" ? "macOS" : this.platform;
+      }
+    }
+    return this.osLabel;
+  }
+
   // ----------------------------------------------------------------------- device
   private async deviceStep(): Promise<number> {
     const client = this.client!;
     const r = this.lastReading;
-    const hb = await client.heartbeat({ agentVersion: AGENT_VERSION, user: r.user ? r.user.slice(0, 120) : null, presence: r.state, uptimeS: Math.floor(process.uptime()), os: `${this.platform}`, ips: localIps() });
+    let hb: TaDeviceState;
+    try {
+      hb = await client.heartbeat({ agentVersion: AGENT_VERSION, user: r.user ? r.user.slice(0, 120) : null, presence: r.state, uptimeS: Math.floor(process.uptime()), os: (await this.osName()).slice(0, 120), ips: localIps() });
+    } catch (e) {
+      // The server allows one heartbeat a minute (429). That says nothing about the state or the mailbox: ask `device.state` (not limited) and carry on.
+      if (!(e instanceof DeviceRequestError && e.status === 429)) throw e;
+      hb = await client.state();
+    }
+    if (this.state?.unauthorizedSince !== undefined) {
+      const { unauthorizedSince: _gone, ...rest } = this.state;
+      this.store.save((this.state = rest));
+      this.note("authorized_again");
+    }
     await this.applyState(hb);
     if (hb.state === "pending") return this.iv.pendingMs;
     if (hb.state !== "active") {
-      await this.revoked(`the computer is ${hb.state}`);
-      return this.iv.enrolWatchMs;
+      // The real server answers 401 for a disabled or removed computer and never reports those states; if one ever does say "removed", believe it. Anything else waits.
+      if (hb.state === "removed") {
+        await this.revoked("the server says this computer was removed");
+        return this.iv.enrolWatchMs;
+      }
+      return this.unauthorized();
     }
     await this.pollNow();
     return hb.connection === "standby" ? this.iv.heartbeatMs : this.iv.heartbeatMs;
@@ -345,7 +377,7 @@ export class DeviceService {
     this.rtDoorbell = null;
   }
   private onPollError(e: unknown): void {
-    if (e instanceof DeviceRevokedError) void this.revoked("the server no longer accepts this computer");
+    if (e instanceof DeviceRevokedError) void this.unauthorized();
     else this.note("poll_error", { error: sanitizeForLog(String(e), 200) });
   }
 
@@ -455,6 +487,33 @@ export class DeviceService {
       this.session = undefined;
       this.note("session_over", { sessionId: m.sessionId, reason: res.reason });
     });
+  }
+
+  // ---------------------------------------------------------------------- unauthorized
+  /**
+   * The server answered 401 to a correctly signed request twice. It answers 401 for a REMOVED computer and also for a DISABLED one (and cannot tell the two apart
+   * to the computer), so a 401 alone must never destroy the key (review M1). The computer stops any session, drops the doorbell and keeps asking `device.state`
+   * at the heartbeat pace; when the server accepts it again (re-enabled) everything resumes with the same key and enrolment. Only an unbroken run of 401s
+   * lasting `UNAUTHORIZED_CLEAR_DAYS` clears the enrolment, so a computer that was really removed does not keep a live key forever. An explicit
+   * `revoke` message or the state "removed" clears at once.
+   * Returns the delay until the next try.
+   */
+  async unauthorized(): Promise<number> {
+    if (!this.state) return this.iv.heartbeatMs;
+    const now = this.now();
+    const since = this.state.unauthorizedSince ?? now;
+    if (this.state.unauthorizedSince === undefined) {
+      this.store.save((this.state = { ...this.state, unauthorizedSince: since }));
+      this.note("unauthorized", { since: new Date(since).toISOString() });
+      this.ringOff();
+      await this.session?.end("policy", "revoked").catch(() => undefined);
+      this.session = undefined;
+    }
+    if (now - since >= UNAUTHORIZED_CLEAR_MS) {
+      await this.revoked(`the server has not accepted this computer for ${UNAUTHORIZED_CLEAR_DAYS} days`);
+      return this.iv.enrolWatchMs;
+    }
+    return this.iv.heartbeatMs;
   }
 
   // ---------------------------------------------------------------------- revoked

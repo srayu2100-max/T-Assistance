@@ -311,7 +311,7 @@ export class FakeTalio {
         return [200, this.stateOf(d)];
       case "device.heartbeat": {
         const now = Date.now();
-        if (this.heartbeatLimitMs > 0 && d.lastHeartbeatAt > 0 && now - d.lastHeartbeatAt < this.heartbeatLimitMs) return [429, { message: "One heartbeat a minute is enough", retryAfter: 60 }];
+        if (this.heartbeatLimitMs > 0 && d.lastHeartbeatAt > 0 && now - d.lastHeartbeatAt < this.heartbeatLimitMs) return [429, { message: "One heartbeat a minute is enough", retryAfterSeconds: 60 }];
         d.lastHeartbeatAt = now;
         d.heartbeats.push(b);
         return [200, this.stateOf(d)];

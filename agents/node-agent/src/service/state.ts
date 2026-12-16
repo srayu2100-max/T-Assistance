@@ -33,6 +33,8 @@ export interface DeviceState {
   /** The last server policy seen (it is cut down by the local cap every time it is used). */
   policy: DevicePolicy | null;
   enrolledAt: string;
+  /** Epoch ms of the first answer 401 in the current unbroken run of 401s; absent while the server accepts this computer (review M1). */
+  unauthorizedSince?: number;
 }
 
 export class StateStore {
@@ -49,6 +51,7 @@ export class StateStore {
         v: 1, assetId: v.assetId, thumbprint: v.thumbprint, serverUrl: v.serverUrl, tenant: v.tenant, ctrReserved: v.ctrReserved!, after: v.after!, state: v.state,
         doorbell: typeof v.doorbell === "string" ? v.doorbell : null, connection: v.connection === "standby" ? "standby" : "always", policy: policy?.success ? policy.data : null,
         enrolledAt: typeof v.enrolledAt === "string" ? v.enrolledAt : "",
+        ...(Number.isSafeInteger(v.unauthorizedSince) && v.unauthorizedSince! > 0 ? { unauthorizedSince: v.unauthorizedSince! } : {}),
       };
     } catch {
       return null;

@@ -42,18 +42,85 @@ describe("the service over time", () => {
     await again.stop();
   });
 
-  it("revoked on the server: the service stops, forgets its state and its key, and waits for a new enrol.json", async () => {
-    rig = await startSvcRig();
+  it("a 401 (removed or disabled: the server cannot tell them apart) keeps the key; an unbroken run of 30 days of 401s clears the enrolment", async () => {
+    let clock = Date.now();
+    rig = await startSvcRig({ service: { now: () => clock } });
     await rig.bootAndApprove();
     rig.talio.remove(rig.assetId());
+    await until(() => rig!.svc.currentState?.unauthorizedSince !== undefined, 8000, "401 noticed");
+    expect(existsSync(join(rig.dataDir, "state.json"))).toBe(true);
+    expect(rig.key.exists).toBe(true);
+    await until(() => !rig!.svc.realtimeJoined, 4000, "doorbell left");
+    // days later it is still not cleared, a month later it is
+    clock += 29 * 86_400_000;
+    await new Promise((r) => setTimeout(r, 900));
+    expect(rig.svc.currentState).not.toBeNull();
+    expect(rig.key.exists).toBe(true);
+    clock += 2 * 86_400_000;
     await until(() => rig!.svc.currentState === null, 8000, "state cleared");
     expect(existsSync(join(rig.dataDir, "state.json"))).toBe(false);
     expect(rig.key.exists).toBe(false);
-    await until(() => !rig!.svc.realtimeJoined, 4000, "doorbell left");
-    // a fresh enrol.json enrols again, with a new key
+    // a fresh enrol.json enrols again, with a new key (the clock is back to the real one: the file's expiry is real time)
+    clock = Date.now();
     rig.enrolFile();
     await until(() => rig!.talio.devices.size === 2, 8000, "re-enrolment");
     expect(rig.svc.currentState?.assetId).toBe([...rig.talio.devices.keys()][1]);
+  });
+
+  it("a disabled computer keeps its key and enrolment and works again as soon as it is re-enabled (review M1)", async () => {
+    rig = await startSvcRig();
+    await rig.bootAndApprove();
+    const id = rig.assetId();
+    const thumb = rig.svc.currentState!.thumbprint;
+    rig.talio.disable(id);
+    await until(() => rig!.svc.currentState?.unauthorizedSince !== undefined, 8000, "401 noticed");
+    expect(rig.key.exists).toBe(true);
+    expect(rig.svc.currentState?.assetId).toBe(id);
+    rig.talio.enable(id);
+    await until(() => rig!.svc.currentState?.unauthorizedSince === undefined, 8000, "accepted again");
+    expect(rig.svc.currentState?.thumbprint).toBe(thumb);
+    expect(rig.talio.devices.size).toBe(1);
+    // the doorbell is back and a Jump works
+    await until(() => rig!.svc.realtimeJoined, 8000, "doorbell back");
+    const s = rig.jump({ requested: ["sysinfo"] });
+    await until(() => s.status !== "waiting_for_endpoint", 8000, "accept");
+    expect(rig.talio.audit.map((a) => a.type)).toContain("unattended_session_accepted");
+  });
+
+  it("a session running when the computer is disabled is ended", async () => {
+    rig = await startSvcRig();
+    await rig.bootAndApprove();
+    const s = rig.jump({ requested: ["sysinfo"] });
+    await until(() => s.consents.length > 0, 8000, "consent");
+    rig.talio.disable(rig.assetId());
+    await until(() => rig!.svc.currentState?.unauthorizedSince !== undefined, 8000, "401 noticed");
+    await until(() => s.status === "ended" || s.endBy !== undefined, 8000, "session ended");
+  });
+
+  it("the heartbeat limit (one a minute, 429) does not stop the mailbox from being read, and the heartbeat reports the real OS name", async () => {
+    rig = await startSvcRig();
+    rig.talio.heartbeatLimitMs = 60_000;
+    await rig.bootAndApprove();
+    const d = rig.talio.devices.get(rig.assetId())!;
+    await until(() => d.heartbeats.length >= 1, 8000, "first heartbeat");
+    expect(d.heartbeats[0]!.os).toBe("Windows 11");
+    await until(() => rig!.talio.calls.some((c) => c.action === "device.heartbeat" && c.status === 429), 8000, "a 429");
+    const s = rig.jump({ requested: ["sysinfo"] });
+    await until(() => s.status !== "waiting_for_endpoint", 8000, "the Jump is still answered");
+  });
+
+  it("help while the computer is pending is refused 403 by the server and the agent does not break", async () => {
+    rig = await startSvcRig({ service: { tray: true, trayEnv: undefined } });
+    rig.enrolFile();
+    await rig.svc.start();
+    await until(() => rig!.talio.devices.size === 1, 8000, "enrolment");
+    const d = rig.talio.devices.get(rig.assetId())!;
+    expect(d.state).toBe("pending");
+    await new Promise((r) => setTimeout(r, 300));
+    rig.helper.send({ t: "help.request", problem: "x" });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(d.help).toHaveLength(0);
+    expect(rig.svc.currentState).not.toBeNull();
   });
 
   it("a revoke message in the mailbox does the same", async () => {
