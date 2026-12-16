@@ -1,0 +1,2 @@
+# The Console screens copied from Talio (scripts/vendor-console.mjs): byte for byte, so the checksum in SOURCE.json holds on Windows too.
+apps/tech-desktop/dist/index.html -text

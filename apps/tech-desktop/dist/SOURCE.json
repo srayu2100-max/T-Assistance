@@ -1,0 +1,9 @@
+{
+  "from": "srayu2100-max/Talio-Enterprise-Suite",
+  "commit": "37674fa2ed2eee9ecd7163999351c60d907f5e0e",
+  "branch": "claude/tassist-console-app",
+  "file": "bundle.html",
+  "sha256": "0b1eb13bfbed78a63809d7244cf6ebd8c2ad783c92b7f35ffca2a50ec4a70eb6",
+  "bytes": 11756617,
+  "copiedAt": "2026-12-13T07:55:28.560Z"
+}
