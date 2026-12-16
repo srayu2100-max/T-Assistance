@@ -116,6 +116,7 @@ jobs:
           foreach ($i in 1..30) { sc.exe query TAssistAgent | Out-Null; if ($LASTEXITCODE -eq 1060) { $gone = $true; break }; Start-Sleep -Seconds 1 }
           if (-not $gone) { sc.exe query TAssistAgent; Get-Content "$work\uninstall.log" -Tail 60; Fail 'the service is still installed after uninstall' }
           if (Test-Path (Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe')) { Fail 'the program files are still there after uninstall' }
+          exit 0
 
   unattended-mac:
     # macos-14 is not available to this account ("configuration macos-14-arm64-us-default is not supported"); macos-latest is, as the console release uses it.
