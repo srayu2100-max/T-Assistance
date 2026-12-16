@@ -459,7 +459,7 @@ export class DeviceService {
     this.note("jump_accepted", { sessionId: m.sessionId, mode: d.mode, granted: d.granted.join(","), attended });
     const present = reading.state !== "nobody";
     const ui = new ServiceUi({ log: this.o.log, askTimeoutMs: this.o.askTimeoutMs, signedIn: () => this.lastReading.user !== null });
-    ui.ctx = { mode: d.mode, caps: attended ? d.granted : pol.caps, reason: m.reason, company: m.technician.company ?? null };
+    ui.ctx = { mode: d.mode, caps: attended ? d.granted : pol.caps, reason: m.reason, company: m.technician.company ?? null, ...(attended ? { attended: true } : {}) };
     const session = new AgentSession({
       config: this.o.config, ui, home: this.o.home ?? homedir(), log: this.o.log, rtc: this.o.rtc, platform: this.platform, helperPath: this.o.helperPath,
       helperSpawn: this.o.helperSpawn, helperEnv: this.o.helperEnv, helperCommand: () => this.deskCmd(),

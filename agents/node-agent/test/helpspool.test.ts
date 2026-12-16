@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -35,5 +36,25 @@ describe("help spool", () => {
     for (let i = 1; i <= 5; i++) writeFileSync(join(d, `help-${uid}-${i}.json`), JSON.stringify({ problem: `p${i}` }));
     expect(drainHelpSpool(d, uid)).toHaveLength(3);
     expect(drainHelpSpool(d, uid)).toHaveLength(2);
+  });
+  it("a FIFO or a link in place of the file is deleted without being read or blocking (review L1)", () => {
+    const d = mkdtempSync(join(tmpdir(), "ta-sp-"));
+    dirs.push(d);
+    execFileSync("mkfifo", [join(d, `help-${uid}-1.json`)]);
+    writeFileSync(join(d, "secret.json"), JSON.stringify({ problem: "secret text" }));
+    symlinkSync(join(d, "secret.json"), join(d, `help-${uid}-2.json`));
+    const t0 = Date.now();
+    expect(drainHelpSpool(d, uid)).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(existsSync(join(d, `help-${uid}-1.json`))).toBe(false);
+    expect(existsSync(join(d, `help-${uid}-2.json`))).toBe(false);
+    expect(existsSync(join(d, "secret.json"))).toBe(true);
+  });
+  it("a file over 4096 bytes is deleted unread", () => {
+    const d = mkdtempSync(join(tmpdir(), "ta-sp-"));
+    dirs.push(d);
+    writeFileSync(join(d, `help-${uid}-1.json`), JSON.stringify({ problem: "x".repeat(5000) }));
+    expect(drainHelpSpool(d, uid)).toEqual([]);
+    expect(existsSync(join(d, `help-${uid}-1.json`))).toBe(false);
   });
 });

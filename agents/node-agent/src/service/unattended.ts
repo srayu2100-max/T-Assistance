@@ -95,6 +95,8 @@ export function decideJump(i: JumpInput): JumpDecision {
   if (!withinHours(p.hours, i.now, i.timeZone)) return { accept: false, reason: "outside_hours" };
   // Unknown presence is treated as "someone is there": the stricter side.
   const present = i.presence !== "nobody";
+  // Unknown (someone is signed in but how long they have been idle cannot be told) gets the ask/notify rule AND the senior rule: the stricter of the two worlds.
+  if (i.presence === "unknown" && !i.technicianRoles.includes("senior_technician")) return { accept: false, reason: "policy_denied" };
   if (!present) {
     if (p.whenNobody === "nobody") return { accept: false, reason: p.localAllowsNobody ? "nobody_present" : "local_cap" };
     if (!i.technicianRoles.includes("senior_technician")) return { accept: false, reason: "policy_denied" };

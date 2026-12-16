@@ -518,6 +518,7 @@ export class AgentSession {
         return;
       case "participant_request":
         this.known.set(m.participant.id, { tech: verified(m.technician), name: verified(m.technician).displayName });
+        this.rolesOf.set(m.participant.id, [...(m.participant.technician.roles ?? [])]);
         this.policy.setCeiling(m.participant.id, m.participant.ceiling);
         this.askParticipant(m.participant.id, m.requested, false);
         return;
@@ -635,6 +636,7 @@ export class AgentSession {
     for (const p of s.participants) {
       const v = verified(p.technician);
       this.known.set(p.id, { tech: v, name: v.displayName });
+      this.rolesOf.set(p.id, [...(p.technician.roles ?? [])]);
       if (p.state === "left" || p.state === "removed" || p.state === "rejected") {
         if (this.policy.has(p.id) || this.peers.has(p.id)) void this.cleanupParticipant(p.id, p.state);
         continue;
@@ -649,6 +651,7 @@ export class AgentSession {
     }
   }
   private ownerId = "";
+  private readonly rolesOf = new Map<string, string[]>();
   private readonly autoAsked = new Set<string>();
 
   private async cleanupParticipant(pid: string, reason: string): Promise<void> {
@@ -682,7 +685,7 @@ export class AgentSession {
       try {
         if (this.ended) return;
         const current = upgrade ? this.policy.consentOf(pid) : [];
-        const dec = await this.o.ui.askParticipant({ participantId: pid, technician: known.tech, requested, upgrade, current });
+        const dec = await this.o.ui.askParticipant({ participantId: pid, technician: known.tech, roles: this.rolesOf.get(pid) ?? [], requested, upgrade, current });
         if (this.ended) return;
         const picked = (dec.granted ?? []).filter((c) => requested.includes(c));
         if (upgrade) {

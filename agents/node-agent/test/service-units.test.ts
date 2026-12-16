@@ -56,8 +56,8 @@ describe("decideJump (design 5.4 table)", () => {
     const d = decideJump({ ...base, policy: effectivePolicy({ ...SERVER, whenPresent: "notify" }, local), presence: "present" });
     expect(d).toMatchObject({ accept: true, mode: "notify", typedCode: false });
   });
-  it("unknown presence counts as present (the stricter side)", () => {
-    expect(decideJump({ ...base, policy: effectivePolicy(SERVER, local), presence: "unknown" })).toMatchObject({ accept: true, mode: "ask" });
+  it("unknown presence counts as present (ask) and also needs the senior rule (the stricter of both)", () => {
+    expect(decideJump({ ...base, technicianRoles: ["senior_technician"], policy: effectivePolicy(SERVER, local), presence: "unknown" })).toMatchObject({ accept: true, mode: "ask" });
   });
   it("nobody there: senior only", () => {
     expect(decideJump({ ...base, policy: effectivePolicy(SERVER, local), presence: "nobody" })).toEqual({ accept: false, reason: "policy_denied" });
@@ -111,6 +111,24 @@ describe("ask: 60 seconds, then refused (fake timers)", () => {
     await vi.advanceTimersByTimeAsync(4_000);
     expect(out).toMatchObject({ granted: null, refusal: "declined_by_employee" });
     expect(asked?.timeoutS).toBe(60);
+  });
+});
+
+describe("senior rule when nobody is there or presence is unknown (review L2)", () => {
+  const ui = () => {
+    const u = new ServiceUi({ log: { append: () => undefined } as never, signedIn: () => false });
+    u.ctx = { mode: "nobody", caps: ["sysinfo", "shell"], reason: null, company: null };
+    return u;
+  };
+  const prompt = (roles: string[]) => ({ requested: ["sysinfo"], technician: { displayName: "Bo", teams: [] }, participantId: "p2", roles, upgrade: false, current: [] }) as never;
+  it("an invited technician who is not senior is refused while nobody is at the computer; a senior one is let in", async () => {
+    expect(await ui().askParticipant(prompt(["technician"]))).toMatchObject({ granted: null, refusal: "policy_denied" });
+    expect(await ui().askParticipant(prompt(["senior_technician"]))).toMatchObject({ granted: ["sysinfo"] });
+  });
+  it("unknown presence needs a senior technician as well as the ask/notify rule", () => {
+    const base = { policy: effectivePolicy(SERVER, { maxCaps: ["sysinfo", "shell", "view"], allowWhenNobody: true }), presence: "unknown" as const, requested: ["sysinfo" as const], now: Date.now() };
+    expect(decideJump({ ...base, technicianRoles: ["technician"] })).toEqual({ accept: false, reason: "policy_denied" });
+    expect(decideJump({ ...base, technicianRoles: ["senior_technician"] })).toMatchObject({ accept: true, mode: "ask" });
   });
 });
 

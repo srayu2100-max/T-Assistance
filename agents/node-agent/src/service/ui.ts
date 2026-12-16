@@ -13,6 +13,8 @@ export interface SessionContext {
   caps: Capability[];
   reason: string | null;
   company: string | null;
+  /** A "Get help" session: the person asked for it, the unattended rules do not apply. */
+  attended?: boolean;
 }
 
 export interface ServiceUiOptions {
@@ -108,6 +110,8 @@ export class ServiceUi implements EmployeeUi {
     const declined = (refusal: ParticipantDecision["refusal"]): ParticipantDecision => ({ granted: null, askEachCommand: false, ...(refusal ? { refusal } : {}) });
     if (allowed.length === 0) return declined(this.ctx.caps.length ? "policy_denied" : "local_cap");
     const signedIn = this.o.signedIn();
+    // Nobody is at the computer and the policy let a senior technician in: someone invited later must be senior too (the agent checks again, design 5.4).
+    if (this.ctx.mode === "nobody" && !this.ctx.attended && !(p.roles ?? []).includes("senior_technician")) return declined("policy_denied");
     // The service moves `ctx.mode` with the presence, so `ask` also applies to someone who signed in during a session that began with nobody there.
     if (this.ctx.mode === "ask") {
       const timeoutMs = this.o.askTimeoutMs ?? LIMITS.unattendedAskTimeoutS * 1000;
