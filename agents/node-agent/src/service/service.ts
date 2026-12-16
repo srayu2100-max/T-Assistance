@@ -23,7 +23,7 @@ import { drainHelpSpool } from "./helpspool.js";
 import { StateStore, type DeviceState } from "./state.js";
 import { TrayHost } from "./tray.js";
 import { ServiceUi } from "./ui.js";
-import { decideJump, effectivePolicy, type PresenceReading } from "./unattended.js";
+import { decideHelp, decideJump, effectivePolicy, type PresenceReading } from "./unattended.js";
 
 export interface DeviceServiceOptions {
   config: AgentConfig;
@@ -404,7 +404,11 @@ export class DeviceService {
     const pol = effectivePolicy(this.state!.policy, local);
     const reading = readingOf(await this.o.presence.read());
     this.lastReading = reading;
-    const d = decideJump({ policy: pol, presence: reading.state, technicianRoles: m.participant.technician.roles, requested: m.requested, now: this.now(), timeZone: local.timeZone });
+    // "Get help" (a queue Accept) makes an attended session on the server: the person is asked and types the code, whatever the unattended policy says (review H2).
+    const attended = m.queueItemId !== null;
+    const d = attended
+      ? decideHelp({ localCaps: local.maxCaps, signedIn: reading.user !== null, requested: m.requested, maxMinutes: this.state!.policy ? pol.maxMinutes : 60 })
+      : decideJump({ policy: pol, presence: reading.state, technicianRoles: m.participant.technician.roles, requested: m.requested, now: this.now(), timeZone: local.timeZone });
     if (!d.accept) return refuse(d.reason);
     let acc;
     try {
@@ -416,15 +420,15 @@ export class DeviceService {
       }
       throw e;
     }
-    this.note("jump_accepted", { sessionId: m.sessionId, mode: d.mode, granted: d.granted.join(",") });
+    this.note("jump_accepted", { sessionId: m.sessionId, mode: d.mode, granted: d.granted.join(","), attended });
     const present = reading.state !== "nobody";
     const ui = new ServiceUi({ log: this.o.log, askTimeoutMs: this.o.askTimeoutMs, present: () => this.lastReading.state !== "nobody" });
-    ui.ctx = { mode: d.mode, caps: pol.caps, reason: m.reason, company: m.technician.company ?? null };
+    ui.ctx = { mode: d.mode, caps: attended ? d.granted : pol.caps, reason: m.reason, company: m.technician.company ?? null };
     const session = new AgentSession({
       config: this.o.config, ui, home: this.o.home ?? homedir(), log: this.o.log, rtc: this.o.rtc, platform: this.platform, helperPath: this.o.helperPath,
       helperSpawn: this.o.helperSpawn, helperEnv: this.o.helperEnv, helperCommand: () => this.deskCmd(),
       unattended: {
-        sessionId: acc.sessionId, endpointToken: acc.endpointToken, deviceKey: this.o.key, requested: d.granted, runas: this.runas,
+        sessionId: acc.sessionId, endpointToken: acc.endpointToken, deviceKey: this.o.key, requested: d.granted, runas: this.runas, attended,
         fileIo: (exec) => new WorkerFileIo({ exec, command: this.o.fileWorkerCommand ?? defaultWorkerCommand(this.platform, this.o.helperPath) }), typedCode: d.typedCode, maxMinutes: d.maxMinutes,
         refuse: (reason) => client.sessionRefuse(m.sessionId, reason),
         presence: async () => readingOf(await this.o.presence.read()),
@@ -440,8 +444,8 @@ export class DeviceService {
         const r = readingOf(await this.o.presence.read().catch(() => ({ consoleUser: "", locked: false, idleS: null })));
         this.lastReading = r;
         const now = r.state !== "nobody";
-        ui.ctx.mode = now ? pol.whenPresent : "nobody";
-        if (now && !was) await session.personArrived(pol.whenPresent);
+        if (!attended) ui.ctx.mode = now ? pol.whenPresent : "nobody";
+        if (now && !was && !attended) await session.personArrived(pol.whenPresent);
         was = now;
       })();
     }, this.iv.presenceMs);

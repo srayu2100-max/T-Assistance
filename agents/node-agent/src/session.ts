@@ -108,6 +108,11 @@ export interface UnattendedSessionOptions {
   /** What the owner asked for (the jump message): the first consent decision is made for this list. */
   requested: Capability[];
   runas: RunAs;
+  /**
+   * This Jump came from "Get help" (a queue Accept): the server made an ATTENDED session. The person who asked is at the computer; they are asked for consent
+   * and type the security code, there is no device key step, no policy mode and no `elevated`.
+   */
+  attended?: boolean;
   /** File bytes are read and written by a child running as the signed-in person (review H1). */
   fileIo: (exec: ExecContext) => FileIo;
   /** `ask`: the typed security code is required on top of the device key. */
@@ -198,8 +203,9 @@ export class AgentSession {
 
   constructor(private readonly o: AgentSessionOptions) {
     this.platform = o.platform ?? process.platform;
-    this.caps = o.unattended ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES;
-    this.policy = new AgentPolicy(o.config.requireSas, o.unattended ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES);
+    const unattendedCaps = o.unattended && !o.unattended.attended;
+    this.caps = unattendedCaps ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES;
+    this.policy = new AgentPolicy(o.config.requireSas, unattendedCaps ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES);
     this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
     this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform, helperPath: o.helperPath });
     this.transport = o.transport ?? (o.unattended
@@ -635,7 +641,7 @@ export class AgentSession {
       this.policy.setCeiling(p.id, p.ceiling);
       if (p.isOwner) this.ownerId = p.id;
       // Service mode: the server made the owner active with nothing consented (4.4); the computer's policy decides, once, as soon as it sees them.
-      if (this.o.unattended && p.isOwner && p.state === "active" && !this.autoAsked.has(p.id)) {
+      if (this.o.unattended && !this.o.unattended.attended && p.isOwner && p.state === "active" && !this.autoAsked.has(p.id)) {
         this.autoAsked.add(p.id);
         this.askParticipant(p.id, this.o.unattended.requested, false);
       }
@@ -740,7 +746,7 @@ export class AgentSession {
     if (this.ended || !this.policy.has(pid)) return;
     this.commits.set(pid, { identity, nonce });
     let deviceSig: string | undefined;
-    if (this.o.unattended) {
+    if (this.o.unattended && !this.o.unattended.attended) {
       // Design 4.5: the device key signs the commitment, so a relay that tampers with the mailbox cannot slip in its own fingerprint without a person typing a code.
       try {
         deviceSig = bytesToBase64Url(await this.o.unattended.deviceKey.sign(new TextEncoder().encode(deviceCommitMessage(this.sessionId, pid, commitment))));
@@ -825,7 +831,8 @@ export class AgentSession {
     if (this.ended || this.peers.get(pid) !== peer) return;
     this.sendSignal({ type: "answer", to: pid, sdp: answer.answerSdp, nonce: commit.nonce });
     // Service mode: no typed code unless the person was asked; the console proves the device key first (`device_verified` on ctl, design 4.5).
-    if (this.o.unattended) this.verifyPending.set(pid, { peer, sas: answer.sas });
+    // An attended (Get help) session has no device key step: the person types the code, as in any attended session.
+    if (this.o.unattended && !this.o.unattended.attended) this.verifyPending.set(pid, { peer, sas: answer.sas });
     else this.confirmSas(pid, peer, answer.sas);
   }
 
@@ -877,7 +884,7 @@ export class AgentSession {
    * paused until the person allows them again (commands and the rest go on).
    */
   async personArrived(whenPresent: "ask" | "notify"): Promise<void> {
-    if (!this.o.unattended || this.ended) return;
+    if (!this.o.unattended || this.o.unattended.attended || this.ended) return;
     this.o.log.append({ type: "person_arrived", sessionId: this.sessionId, outcome: "success", detail: { whenPresent } });
     this.lastBannerKey = "";
     this.banner();

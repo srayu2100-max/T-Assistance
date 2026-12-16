@@ -40,6 +40,16 @@ export interface FakeSession {
   sasResults: Array<{ matched: boolean; via?: string }>;
   consents: Array<Capability[] | null>;
   ops: Array<Record<string, unknown>>;
+  /** `attended`: made by a queue Accept (Get help), as `queues.accept` does: the owner waits for the person's consent and no device key step follows. */
+  kind: "attended" | "unattended";
+  queueItemId: string | null;
+}
+export interface HelpItem {
+  id: string;
+  problem: string;
+  user: string | null;
+  state: "waiting" | "accepted" | "declined" | "cancelled" | "expired";
+  sessionId?: string;
 }
 interface Device {
   assetId: string;
@@ -55,7 +65,9 @@ interface Device {
   mail: Array<{ id: number; msg: unknown }>;
   mailSeq: number;
   heartbeats: Array<Record<string, unknown>>;
-  help: Array<{ problem: string; user: string | null }>;
+  help: HelpItem[];
+  /** Heartbeats are answered 429 (retryAfter 60) when the previous one is younger than this many ms; 0 switches the limit off. */
+  lastHeartbeatAt: number;
 }
 
 export interface FakeTalioOptions {
@@ -114,6 +126,55 @@ export class FakeTalio {
   remove(assetId: string): void {
     this.devices.get(assetId)!.state = "removed";
   }
+  /** The console disables a computer: every call it makes is answered 401, as the real server does (it cannot tell this from a revoked key). */
+  disable(assetId: string): void {
+    this.devices.get(assetId)!.state = "disabled";
+  }
+  enable(assetId: string): void {
+    this.devices.get(assetId)!.state = "active";
+    this.mail(this.devices.get(assetId)!, { type: "policy", policy: this.devices.get(assetId)!.policy });
+  }
+  /** Heartbeat limit: 1 a minute, as `windowTake("hb:"...)`. Off by default so existing tests keep their pace; the rate-limit tests switch it on. */
+  heartbeatLimitMs = 0;
+  /**
+   * A technician presses Accept on a waiting Get-help item (talio core/queues.ts `accept`): the item becomes accepted, an ATTENDED session is made for the
+   * computer (owner `pending_employee`, requested = view + chat clipped by the ceiling) and a `jump` mail carries `queueItemId`.
+   */
+  queueAccept(itemId: string, o: { roles?: string[]; name?: string } = {}): FakeSession {
+    for (const d of this.devices.values()) {
+      const it = d.help.find((h) => h.id === itemId);
+      if (!it) continue;
+      if (it.state !== "waiting") throw new Error("conflict: already taken");
+      const requested: Capability[] = ["view", "chat"];
+      const participant: Participant = {
+        id: randomUUID(),
+        technician: { id: "talio:anna", displayName: o.name ?? "Anna Technician", teams: ["it"], roles: o.roles ?? ["technician"] },
+        isOwner: true,
+        ceiling: requested,
+        consent: [],
+        state: "pending_employee",
+        sasConfirmed: false,
+        joinedAt: new Date().toISOString(),
+      };
+      const s: FakeSession = { id: randomUUID(), assetId: d.assetId, status: "waiting_for_endpoint", participant, requested, endpointCtrs: new Set(), endpointMsgs: [], techMsgs: [], commits: [], sasResults: [], consents: [], ops: [], kind: "attended", queueItemId: itemId };
+      this.sessions.set(s.id, s);
+      it.state = "accepted";
+      it.sessionId = s.id;
+      this.audit.push({ type: "queue_accepted", sessionId: s.id, detail: { itemId } });
+      this.mail(d, { type: "jump", sessionId: s.id, participant, technician: { displayName: participant.technician.displayName, teams: ["it"], account: "anna", company: "Hotel One" }, requested, reason: null, queueItemId: itemId });
+      return s;
+    }
+    throw new Error("no such help item");
+  }
+  queueDecline(itemId: string): void {
+    for (const d of this.devices.values()) {
+      const it = d.help.find((h) => h.id === itemId);
+      if (it && it.state === "waiting") {
+        it.state = "declined";
+        this.mail(d, { type: "help_update", itemId, state: "declined" });
+      }
+    }
+  }
   /** A technician presses Jump. Returns the session. */
   jump(assetId: string, o: { requested: Capability[]; roles?: string[]; reason?: string | null; name?: string } = { requested: ["sysinfo"] }): FakeSession {
     const d = this.devices.get(assetId)!;
@@ -128,7 +189,7 @@ export class FakeTalio {
       sasConfirmed: false,
       joinedAt: now,
     };
-    const s: FakeSession = { id: randomUUID(), assetId, status: "waiting_for_endpoint", participant, requested: o.requested, endpointCtrs: new Set(), endpointMsgs: [], techMsgs: [], commits: [], sasResults: [], consents: [], ops: [] };
+    const s: FakeSession = { id: randomUUID(), assetId, status: "waiting_for_endpoint", participant, requested: o.requested, endpointCtrs: new Set(), endpointMsgs: [], techMsgs: [], commits: [], sasResults: [], consents: [], ops: [], kind: "unattended", queueItemId: null };
     this.sessions.set(s.id, s);
     this.mail(d, { type: "jump", sessionId: s.id, participant, technician: { displayName: participant.technician.displayName, teams: ["it"], account: "anna", company: "Hotel One" }, requested: o.requested, reason: o.reason ?? null, queueItemId: null });
     return s;
@@ -160,11 +221,11 @@ export class FakeTalio {
         status: s.status,
         ownerParticipantId: s.participant.id,
         participants: [s.participant],
-        endpoint: { kind: "agent", platform: "windows", mode: "unattended", runsAs: "system" },
+        endpoint: s.kind === "attended" ? { kind: "agent", platform: "windows", mode: "attended" } : { kind: "agent", platform: "windows", mode: "unattended", runsAs: "system" },
         requested: s.requested,
         createdAt: new Date(now - 1000).toISOString(),
         expiresAt: new Date(now + 3_600_000).toISOString(),
-        kind: "unattended",
+        kind: s.kind,
         assetId: s.assetId,
       },
     };
@@ -235,7 +296,7 @@ export class FakeTalio {
     if (!cryptoVerify("sha256", Buffer.from(msg), { key, dsaEncoding: "ieee-p1363" }, Buffer.from(b.proof, "base64url"))) return no;
     t.used = true;
     const assetId = randomUUID();
-    this.devices.set(assetId, { assetId, jwk: b.deviceKey, key, tenant: b.tenant, state: "pending", doorbell: randomBase32(26), connection: "always", policy: null, ctrs: new Set(), maxCtr: 0, mail: [], mailSeq: 0, heartbeats: [], help: [] });
+    this.devices.set(assetId, { assetId, jwk: b.deviceKey, key, tenant: b.tenant, state: "pending", doorbell: randomBase32(26), connection: "always", policy: null, ctrs: new Set(), maxCtr: 0, mail: [], mailSeq: 0, heartbeats: [], help: [], lastHeartbeatAt: 0 });
     this.audit.push({ type: "device_enrolled", detail: { assetId } });
     return [200, { assetId, state: "pending" }];
   }
@@ -248,25 +309,48 @@ export class FakeTalio {
     switch (action) {
       case "device.state":
         return [200, this.stateOf(d)];
-      case "device.heartbeat":
+      case "device.heartbeat": {
+        const now = Date.now();
+        if (this.heartbeatLimitMs > 0 && d.lastHeartbeatAt > 0 && now - d.lastHeartbeatAt < this.heartbeatLimitMs) return [429, { message: "One heartbeat a minute is enough", retryAfter: 60 }];
+        d.lastHeartbeatAt = now;
         d.heartbeats.push(b);
         return [200, this.stateOf(d)];
+      }
       case "device.poll": {
         if (d.state !== "active") return [200, { msgs: [], next: b.after ?? 0 }];
-        const msgs = d.mail.filter((m) => m.id > (b.after ?? 0)).slice(0, 50);
-        return [200, { msgs, next: msgs.length ? msgs[msgs.length - 1]!.id : (b.after ?? 0) }];
+        const rows = d.mail.filter((m) => m.id > (b.after ?? 0)).slice(0, 50);
+        // A Jump whose session is no longer waiting for the computer is not delivered (no stale prompt), as the real poll does.
+        const msgs = rows.filter((m) => {
+          const j = m.msg as { type?: string; sessionId?: string };
+          return j.type !== "jump" || this.sessions.get(String(j.sessionId))?.status === "waiting_for_endpoint";
+        });
+        return [200, { msgs, next: rows.length ? rows[rows.length - 1]!.id : (b.after ?? 0) }];
       }
-      case "device.help":
-        d.help.push({ problem: b.problem, user: b.user ?? null });
+      case "device.help": {
+        if (d.state !== "active") return [403, { message: "This computer is waiting for approval" }];
+        const itemId = randomUUID();
+        d.help.push({ id: itemId, problem: b.problem, user: b.user ?? null, state: "waiting" });
         this.audit.push({ type: "help_requested", detail: { length: String(b.problem).length } });
-        return [200, { itemId: randomUUID() }];
+        return [200, { itemId }];
+      }
+      case "device.help-cancel": {
+        if (d.state !== "active") return [403, { message: "This computer is waiting for approval" }];
+        const it = d.help.find((h) => h.id === b.itemId);
+        if (!it || it.state !== "waiting") return [404, { message: "Request not found" }];
+        it.state = "cancelled";
+        return [200, { ok: true }];
+      }
       case "device.session-accept": {
         const s = this.sessions.get(b.sessionId);
         if (!s || s.assetId !== d.assetId || s.status !== "waiting_for_endpoint") return [409, { message: "not waiting" }];
         s.status = "waiting_for_consent";
         s.token = Buffer.from(randomUUID() + randomUUID()).toString("base64url");
         this.pushEndpoint(s, this.snapshot(s));
-        this.audit.push({ type: "unattended_session_accepted", sessionId: s.id });
+        if (s.kind === "attended") {
+          // deviceAccept (attended): the owner waits for the person; the endpoint is sent `participant_request`. No device-key step follows.
+          this.pushEndpoint(s, { type: "participant_request", participant: s.participant, technician: { displayName: s.participant.technician.displayName, teams: ["it"], account: "anna", company: "Hotel One" }, requested: s.requested });
+          this.audit.push({ type: "attended_session_accepted", sessionId: s.id });
+        } else this.audit.push({ type: "unattended_session_accepted", sessionId: s.id });
         return [200, { sessionId: s.id, protocol: 3, pollUrl: `${this.base}/endpoint.poll`, endpointToken: s.token }];
       }
       case "device.session-refuse": {
@@ -310,6 +394,7 @@ export class FakeTalio {
           return { ok: true };
         }
         p.consent = m.granted;
+        p.state = "active";
         s.status = "connected";
         this.pushEndpoint(s, this.snapshot(s));
         return { ok: true };

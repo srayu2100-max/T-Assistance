@@ -3,6 +3,7 @@
 // where the local cap is read from agent.config.json only. A compromised server can therefore never widen what this computer allows.
 import { LIMITS, type Capability, type DevicePolicy } from "@t-assistance/protocol";
 import type { UnattendedConfig } from "../config.js";
+import { AGENT_CAPABILITIES } from "../policy.js";
 
 export type RefuseReason = "policy_denied" | "nobody_present" | "outside_hours" | "declined_by_employee" | "local_cap";
 
@@ -102,4 +103,16 @@ export function decideJump(i: JumpInput): JumpDecision {
   if (granted.length === 0) return { accept: false, reason: i.requested.some((c) => p.serverCaps.includes(c)) ? "local_cap" : "policy_denied" };
   const mode = present ? p.whenPresent : "nobody";
   return { accept: true, mode, granted, typedCode: mode === "ask", maxMinutes: p.maxMinutes };
+}
+
+/**
+ * A Jump that carries `queueItemId` is the answer to "Get help": the server made an ATTENDED session (talio queues.accept). The person who pressed the button is
+ * at the computer and is always asked (consent dialog, then the typed security code); the group's unattended policy, its hours and `elevated` do not apply. What is
+ * offered is still `requested ∩ the attended capabilities ∩ the local cap`, and with nobody signed in there is nobody to ask.
+ */
+export function decideHelp(i: { localCaps: readonly Capability[]; signedIn: boolean; requested: readonly Capability[]; maxMinutes: number }): JumpDecision {
+  if (!i.signedIn) return { accept: false, reason: "nobody_present" };
+  const granted = i.requested.filter((c, n, a) => a.indexOf(c) === n && (AGENT_CAPABILITIES as readonly Capability[]).includes(c) && i.localCaps.includes(c));
+  if (granted.length === 0) return { accept: false, reason: "local_cap" };
+  return { accept: true, mode: "ask", granted, typedCode: true, maxMinutes: i.maxMinutes };
 }
