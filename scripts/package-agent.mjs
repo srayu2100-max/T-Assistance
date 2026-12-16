@@ -51,6 +51,9 @@ const run = (cmd, a, o = {}) => execFileSync(cmd, a, { stdio: ["ignore", "pipe",
 
 // zip and unzip are not on a Windows runner. Windows 10 and later ship bsdtar (System32\\tar.exe), which reads and writes zip; Git's GNU tar (first on PATH in bash) does not.
 const winTar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+// On Windows `npm` is npm.cmd, which Node will not start without a shell; run npm's own script with this node instead. GNU tar from Git reads "D:" as a host name, so bsdtar is used there too.
+const npm = (a, o = {}) => (process.env.npm_execpath ? run(process.execPath, [process.env.npm_execpath, ...a], o) : run("npm", a, o));
+const tarBin = process.platform === "win32" ? winTar : "tar";
 const unzipTo = (archive, dest) => (process.platform === "win32" ? run(winTar, ["-xf", archive, "-C", dest]) : run("unzip", ["-q", archive, "-d", dest]));
 const zipUp = (zipPath, cwd, names) => (process.platform === "win32" ? run(winTar, ["-a", "-cf", zipPath, ...names], { cwd }) : run("zip", ["-X", "-q", "-r", zipPath, ...names], { cwd }));
 
@@ -174,7 +177,7 @@ async function fetchNode(p, destDir) {
   if (!expected || (await sha256(nodeArchive)) !== expected) { rmSync(nodeArchive, { force: true }); throw new Error(`checksum mismatch for ${nodeFile}`); }
   const ex = mkdtempSync(join(tmpdir(), "tassist-node-"));
   if (nodeFile.endsWith(".zip")) unzipTo(nodeArchive, ex);
-  else run("tar", ["-xf", nodeArchive, "-C", ex]);
+  else run(tarBin, ["-xf", nodeArchive, "-C", ex]);
   const inner = join(ex, nodeFile.replace(/\.(zip|tar\.gz|tar\.xz)$/, ""));
   const exe = join(destDir, p.exe);
   copyFileSync(p.exe === "node.exe" ? join(inner, "node.exe") : join(inner, "bin", "node"), exe);
@@ -188,8 +191,8 @@ function fetchNative(p) {
   const nd = nativeDir(p.native);
   if (!existsSync(join(nd, "package", "node_datachannel.node"))) {
     mkdirSync(nd, { recursive: true });
-    const tgz = run("npm", ["pack", `@node-datachannel/${p.native}@${ndcVersion}`, "--pack-destination", nd, "--silent"], { cwd: nd }).trim().split("\n").pop();
-    run("tar", ["-xzf", join(nd, tgz), "-C", nd]);
+    const tgz = npm(["pack", `@node-datachannel/${p.native}@${ndcVersion}`, "--pack-destination", nd, "--silent"], { cwd: nd }).trim().split("\n").pop();
+    run(tarBin, ["-xzf", join(nd, tgz), "-C", nd]);
   }
   return join(nd, "package");
 }
