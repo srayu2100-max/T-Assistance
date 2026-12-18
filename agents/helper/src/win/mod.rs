@@ -6,6 +6,11 @@ mod banner;
 mod capture;
 mod input;
 mod mf;
+pub mod presence;
+pub mod runas;
+pub mod secure;
+pub mod svc;
+mod ui;
 
 use crate::platform::*;
 use std::sync::mpsc::Sender;
@@ -34,6 +39,7 @@ pub fn platform(events: Sender<BannerEvent>) -> Platform {
         injector: Box::new(input::SendInputInjector::default()),
         banner: Box::new(banner::WindowBanner::new(events)),
         perms: Box::new(GrantedPerms),
+        ui: Box::new(ui::WinUi::default()),
         encoders: vec!["jpeg"],
         h264: std::sync::Arc::new(mf::MfFactory),
         unsupported: None,

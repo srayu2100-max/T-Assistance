@@ -68,15 +68,24 @@ pub fn is_absolute_windows(p: &str) -> bool {
 
 /// `raw` is the whole command line of the helper process, program name included.
 pub fn parse_job(raw: &str) -> Result<JobCommand, CmdlineError> {
+    parse_with(raw, "job", true)
+}
+
+/// `ta-helper runas-user -- <absolute exe> [args...]`: the same shape as `job -- ...` (design D4), without a self test.
+pub fn parse_runas_user(raw: &str) -> Result<JobCommand, CmdlineError> {
+    parse_with(raw, "runas-user", false)
+}
+
+fn parse_with(raw: &str, name: &str, selftest: bool) -> Result<JobCommand, CmdlineError> {
     let (_program, rest) = take_token(raw.trim_start_matches(is_ws))?;
     let rest = rest.trim_start_matches(is_ws);
     let (sub, rest) = take_token(rest)?;
-    if sub != "job" {
+    if sub != name {
         return Err(CmdlineError::NotJob);
     }
     let rest = rest.trim_start_matches(is_ws);
     let (flag, after) = take_token(rest)?;
-    if flag == "--selftest" {
+    if selftest && flag == "--selftest" {
         return if after.trim_matches(is_ws).is_empty() { Ok(JobCommand::SelfTest) } else { Err(CmdlineError::NotJob) };
     }
     if flag != "--" {
@@ -162,6 +171,20 @@ mod tests {
         assert!(matches!(parse_job("ta-helper job -- cmd.exe /c dir"), Err(CmdlineError::NotAbsolute(_))));
         assert!(matches!(parse_job(r"ta-helper job -- .\cmd.exe"), Err(CmdlineError::NotAbsolute(_))));
         assert_eq!(parse_job(r#"ta-helper job -- "C:\unterminated"#), Err(CmdlineError::UnterminatedQuote));
+    }
+
+    #[test]
+    fn runas_user_has_the_same_shape_and_no_selftest() {
+        match parse_runas_user(r#""C:\h\ta-helper.exe" runas-user -- C:\Windows\System32\cmd.exe /d /s /c "dir & echo "x y"""#).unwrap() {
+            JobCommand::Run { exe, command_line } => {
+                assert_eq!(exe, r"C:\Windows\System32\cmd.exe");
+                assert_eq!(command_line, r#""C:\Windows\System32\cmd.exe" /d /s /c "dir & echo "x y"""#);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse_runas_user("h.exe runas-user --selftest").is_err());
+        assert_eq!(parse_runas_user("h.exe job -- C:\\x.exe"), Err(CmdlineError::NotJob));
+        assert!(matches!(parse_runas_user("h.exe runas-user -- cmd.exe"), Err(CmdlineError::NotAbsolute(_))));
     }
 
     #[test]

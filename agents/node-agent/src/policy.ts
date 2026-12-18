@@ -3,6 +3,9 @@ import { SAS_GATED, type Capability, type ErrorCode } from "@t-assistance/protoc
 /** What an agent can do at all. `view` and `control` (protocol 3) need the helper; see AgentSession.checkHelper. */
 export const AGENT_CAPABILITIES: readonly Capability[] = ["chat", "sysinfo", "shell", "files_push", "files_pull", "view", "control"];
 
+/** An unattended (service mode) session may also be given `elevated`: running as administrator (SYSTEM or root). Attended agents never offer it (design D4). */
+export const UNATTENDED_CAPABILITIES: readonly Capability[] = [...AGENT_CAPABILITIES, "elevated"];
+
 export interface ParticipantPolicyState {
   /** The employee's local decision. The only thing consent is ever derived from. */
   consent: Set<Capability>;
@@ -29,7 +32,11 @@ export class AgentPolicy {
   /** Capabilities this agent cannot provide right now (for example `shell` on Windows without a working helper), by reason. */
   private readonly unavailableBy = new Map<string, Set<Capability>>();
 
-  constructor(private readonly requireSas = true) {}
+  constructor(
+    private readonly requireSas = true,
+    /** What this agent can ever be given; service mode passes UNATTENDED_CAPABILITIES. */
+    private readonly capabilities: readonly Capability[] = AGENT_CAPABILITIES,
+  ) {}
   get sasRequired(): boolean {
     return this.requireSas;
   }
@@ -62,7 +69,7 @@ export class AgentPolicy {
   /** The employee approved (or changed) this participant's capabilities. */
   setConsent(pid: string, caps: readonly Capability[], askEachCommand = false): void {
     const s = this.get(pid);
-    s.consent = new Set(caps.filter((c) => AGENT_CAPABILITIES.includes(c)));
+    s.consent = new Set(caps.filter((c) => this.capabilities.includes(c)));
     s.askEachCommand = askEachCommand;
     s.active = caps.length > 0;
   }
@@ -127,7 +134,7 @@ export class AgentPolicy {
 
   /** What the technician may currently do (for `caps` / `hello` events and the banner). */
   effective(pid: string): Capability[] {
-    return AGENT_CAPABILITIES.filter((c) => this.mayPerformIgnoringConnection(pid, c));
+    return this.capabilities.filter((c) => this.mayPerformIgnoringConnection(pid, c));
   }
 
   private mayPerformIgnoringConnection(pid: string, cap: Capability): boolean {

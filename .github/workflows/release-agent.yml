@@ -21,13 +21,174 @@ on:
   push:
     tags: ["v*-agent"]
   workflow_dispatch:
+  # A pull request that touches the agent builds the unattended Windows MSI and the universal Mac pkg (no release): download them from the run's artifacts.
+  pull_request:
+    paths: ["agents/node-agent/**", "agents/helper/**", "packages/protocol/**", "scripts/**", ".github/workflows/release-agent.yml"]
 
+# Pull request jobs run third-party build code (npm ci, cargo build): they get a read-only token. Only the release job below may write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  unattended-windows:
+    runs-on: windows-latest
+    env:
+      # WiX v4 and its Util extension at the same pinned version. v6 and later ask for an OSMF EULA acceptance; v4 does not.
+      WIX_VERSION: 4.0.5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo build --release --locked --manifest-path agents/Cargo.toml -p ta-helper
+      - run: dotnet tool install --global wix --version $env:WIX_VERSION
+      - run: wix extension add --global "WixToolset.Util.wixext/$env:WIX_VERSION"
+      - name: Stage the agent (package, unzip, add the helper)
+        shell: bash
+        run: |
+          npm run package:agent -- --platform win-x64 --out dist-packages
+          mkdir stage unz && /c/Windows/System32/tar.exe -xf dist-packages/*win-x64*.zip -C unz
+          cp -r unz/*/* stage/
+          cp agents/target/release/ta-helper.exe stage/ta-helper.exe
+      - name: Build the unattended MSI
+        shell: bash
+        run: node scripts/build-unattended.mjs --platform win --stage stage --out dist-unattended
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-unattended-msi
+          path: dist-unattended/*.msi
+
+  # Proof on a real Windows machine (review R1): the built MSI installs silently, closes its data folder, and the service starts and keeps running.
+  smoke-windows:
+    needs: unattended-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-unattended-msi
+          path: msi
+      - name: Install, check the folder, the service and the helper, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($m) { Write-Host "::error::$m"; throw $m }
+          $msi = (Get-ChildItem msi -Filter *.msi | Select-Object -First 1).FullName
+          # made-up deployment files; the server address cannot be reached, so enrolment fails and retries, which is fine here
+          $work = Join-Path $env:RUNNER_TEMP 'deploy'; New-Item -ItemType Directory $work | Out-Null
+          $cfg = @{ serverUrl = 'https://unreachable.invalid/functions/v1/talio-tassist'; transport = 'talio'; tenant = 'AAAAAAAAAAAAAAAA'; unattended = @{ maxCaps = @('sysinfo'); allowWhenNobody = $false } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "$work\agent.config.json" -Value $cfg -Encoding ascii
+          $enrol = @{ format = 'tassist-enrol-v1'; token = ('A' * 43); tenant = 'AAAAAAAAAAAAAAAA'; url = 'https://unreachable.invalid/functions/v1/talio-tassist'; expiresAt = (Get-Date).AddDays(2).ToUniversalTime().ToString('o'); policy = @{ whenPresent = 'ask'; whenNobody = 'nobody'; caps = @('sysinfo'); hours = $null; maxMinutes = 30; requireReason = $false; connection = 'always'; removeOfflineDays = $null } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "$work\enrol.json" -Value $enrol -Encoding ascii
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', '/l*v', "`"$work\install.log`"", 'MODE=unattended', "ENROLFILE=`"$work\enrol.json`"", "CONFIGFILE=`"$work\agent.config.json`"")
+          if ($p.ExitCode -ne 0) { Get-Content "$work\install.log" -Tail 80; Fail "msiexec install exit $($p.ExitCode)" }
+          # 1. the data folder: protected (no inheritance), SYSTEM and Administrators only
+          $dir = Join-Path $env:ProgramData 'T-Assistance'
+          icacls $dir
+          $acl = Get-Acl $dir
+          if (-not $acl.AreAccessRulesProtected) { Fail 'the data folder still inherits access entries' }
+          $ids = $acl.Access | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+          foreach ($i in $ids) { if ($i -notin @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')) { Fail "the data folder has an entry for $i" } }
+          if ($ids.Count -ne 2) { Fail "expected SYSTEM and Administrators, got: $ids" }
+          # 2. the service: LocalSystem, delayed automatic start, running
+          $qc = sc.exe qc TAssistAgent | Out-String
+          Write-Host $qc
+          if ($qc -notmatch 'LocalSystem') { Fail 'the service does not run as LocalSystem' }
+          if ($qc -notmatch 'AUTO_START\s+\(DELAYED\)') { Fail 'the service is not delayed automatic start' }
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Service TAssistAgent).Status -ne 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Start-Service TAssistAgent -ErrorAction SilentlyContinue; Start-Sleep 10 }
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Get-ChildItem $dir -Recurse | Out-Host; Fail 'the service is not running' }
+          # still running 20 s later (it did not exit on the folder check or on the failed enrolment)
+          Start-Sleep 20
+          if ((Get-Service TAssistAgent).Status -ne 'Running') { Get-ChildItem $dir -Recurse | ForEach-Object { if ($_.Extension -eq '.jsonl') { Get-Content $_.FullName -Tail 30 } }; Fail 'the service stopped by itself' }
+          # 3. the helper agrees the folder is private
+          $helper = Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe'
+          $out = & $helper devkey check
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch '"ok":true') { Fail 'ta-helper devkey check failed' }
+          # 5. uninstall cleanly
+          $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', "`"$work\uninstall.log`"")
+          if ($u.ExitCode -ne 0) { Get-Content "$work\uninstall.log" -Tail 60; Fail "msiexec uninstall exit $($u.ExitCode)" }
+          # the service manager may take a moment to drop a deleted service that was running
+          $gone = $false
+          foreach ($i in 1..30) { sc.exe query TAssistAgent | Out-Null; if ($LASTEXITCODE -eq 1060) { $gone = $true; break }; Start-Sleep -Seconds 1 }
+          if (-not $gone) { sc.exe query TAssistAgent; Get-Content "$work\uninstall.log" -Tail 60; Fail 'the service is still installed after uninstall' }
+          if (Test-Path (Join-Path $env:ProgramFiles 'T-Assistance\ta-helper.exe')) { Fail 'the program files are still there after uninstall' }
+          exit 0
+
+  unattended-mac:
+    # macos-14 is not available to this account ("configuration macos-14-arm64-us-default is not supported"); macos-latest is, as the console release uses it.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the universal helper
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MACOSX_DEPLOYMENT_TARGET=13.3
+          cargo build --release --locked --manifest-path agents/Cargo.toml --target aarch64-apple-darwin -p ta-helper
+          cargo build --release --locked --manifest-path agents/Cargo.toml --target x86_64-apple-darwin -p ta-helper
+          lipo -create -output ta-helper agents/target/aarch64-apple-darwin/release/ta-helper agents/target/x86_64-apple-darwin/release/ta-helper
+          lipo -archs ta-helper | grep -q "x86_64 arm64"
+      - name: Stage the agent (one universal package; both architectures are checked)
+        run: |
+          npm run package:agent -- --platform mac-universal --mac-helper "$PWD/ta-helper" --out dist-packages
+          mkdir unz stage && unzip -q dist-packages/*mac*.zip -d unz
+          RES="$(ls -d unz/*/*.app/Contents/Resources unz/*.app/Contents/Resources 2>/dev/null | head -1)"
+          cp -R "$RES/node" "$RES/app" "$RES/agent.config.json" stage/
+          cp ta-helper stage/ta-helper
+          lipo -archs stage/ta-helper | grep -q "x86_64 arm64"
+          lipo -archs stage/node/node | grep -q "x86_64 arm64"
+      - name: Build the unattended pkg
+        run: node scripts/build-unattended.mjs --platform mac --stage stage --out dist-unattended
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-unattended-pkg
+          path: dist-unattended/*.pkg
+
+  # The same kind of proof on macOS: the built pkg installs, its launchd files have the right owner and mode, and the daemon is loaded.
+  smoke-mac:
+    needs: unattended-mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-unattended-pkg
+          path: pkg
+      - name: Install, check ownership and the loaded daemon, uninstall
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          PKG="$(ls pkg/*.pkg | head -1)"
+          LABEL=cloud.talioenterprisesuite.tassist.agent.service
+          DIR="/Library/Application Support/T-Assistance"
+          # a made-up configuration next to the agent is what an MDM profile would deliver; the server cannot be reached, so enrolment waits
+          sudo installer -pkg "$PKG" -target / -verboseR
+          PLIST="/Library/LaunchDaemons/$LABEL.plist"
+          [ "$(stat -f '%Su:%Sg %Lp' "$PLIST")" = "root:wheel 644" ] || fail "daemon plist owner or mode: $(stat -f '%Su:%Sg %Lp' "$PLIST")"
+          APLIST="/Library/LaunchAgents/cloud.talioenterprisesuite.tassist.agent.tray.plist"
+          [ "$(stat -f '%Su:%Sg %Lp' "$APLIST")" = "root:wheel 644" ] || fail "agent plist owner or mode: $(stat -f '%Su:%Sg %Lp' "$APLIST")"
+          plutil -lint "$PLIST" "$APLIST"
+          sudo launchctl print "system/$LABEL" | head -20 || fail "the daemon is not loaded"
+          for f in "$DIR/agent/ta-helper" "$DIR/agent/node/node"; do
+            [ "$(stat -f '%Su' "$f")" = "root" ] || fail "$f is not owned by root"
+            [ "$(( 0$(stat -f '%Lp' "$f") & 022 ))" = "0" ] || fail "$f is writable by others"
+          done
+          lipo -archs "$DIR/agent/ta-helper" | grep -q "x86_64 arm64" || fail "ta-helper is not universal"
+          [ "$(stat -f '%Su:%Lp' "$DIR/help" 2>/dev/null || echo none)" != "none" ] || echo "help spool is made at the first run"
+          sudo launchctl bootout "system/$LABEL" || true
+
   package:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

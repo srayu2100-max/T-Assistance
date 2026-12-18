@@ -29,7 +29,7 @@ export type OutgoingSignal =
 
 /** Messages from signaling that AgentClient consumes. */
 export type IncomingSignal =
-  | { type: "commit"; from: "endpoint"; commitment: string }
+  | { type: "commit"; from: "endpoint"; commitment: string; deviceSig?: string }
   | { type: "answer"; from: "endpoint"; sdp: string; nonce: string }
   | { type: "ice"; from: "endpoint"; candidate: IceCandidateInit };
 
@@ -129,6 +129,11 @@ export class AgentClient {
   private helloWaiter?: { resolve(): void; reject(e: unknown): void };
   /** The endpoint's hash commitment to its DTLS fingerprint, received before the offer is created. */
   private commitment: string | null = null;
+  /** Unattended sessions: the computer's signature over its commitment, as relayed (the console verifies it with the pinned device key). */
+  deviceSig: string | null = null;
+  get commitmentValue(): string | null {
+    return this.commitment;
+  }
   private commitWaiter?: (c: string) => void;
   private readonly newId: () => string;
 
@@ -297,6 +302,7 @@ export class AgentClient {
     const pc = this.pc;
     if (msg.type === "commit") {
       if (this.commitment === null && this.commitWaiter) {
+        this.deviceSig = msg.deviceSig ?? null;
         const w = this.commitWaiter;
         this.commitWaiter = undefined;
         w(msg.commitment);
@@ -659,6 +665,11 @@ export class AgentClient {
   sendRaw(text: string): void {
     if (!this.ctl || this.ctl.readyState !== "open") throw new AgentError("session_ended", "Not connected");
     this.ctl.send(text);
+  }
+
+  /** Unattended sessions: tell the computer the console verified its device signature (it may then skip the typed code). */
+  sendDeviceVerified(): void {
+    this.sendCtl({ t: "device_verified" });
   }
 
   chat(text: string): void {

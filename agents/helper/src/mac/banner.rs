@@ -34,7 +34,7 @@ extern "C" fn run_job(ctx: *mut c_void) {
     }
 }
 
-fn on_main(job: impl FnOnce(MainThreadMarker) + Send + 'static) {
+pub(super) fn on_main(job: impl FnOnce(MainThreadMarker) + Send + 'static) {
     let b: Box<Job> = Box::new(Box::new(job));
     unsafe { dispatch_async_f(&_dispatch_main_q as *const u8, Box::into_raw(b) as *mut c_void, run_job) };
 }

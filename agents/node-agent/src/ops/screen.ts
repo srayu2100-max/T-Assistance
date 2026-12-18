@@ -41,6 +41,17 @@ export interface ScreenHost {
   bannerConfirmTimeoutMs?: number;
   helperAnswerTimeoutMs?: number;
   now?: () => number;
+  /** Service mode (design 5.3): the banner's button is "End session" (the whole session ends, audited `ended_by_person`) instead of "Stop". */
+  unattended?: boolean;
+  onEnd?(): void;
+  /** The banner window vanished (closed or the helper died) while a standing banner was wanted. */
+  onBannerLost?(): void;
+}
+
+/** What a standing banner says: shown from the moment a technician is connected and someone is at the computer, whether or not the screen is shared. */
+export interface StandingBanner {
+  lines: string[];
+  buttons: Array<{ name: "stop" | "stop_control" | "end" | "chat"; label: string }>;
 }
 
 interface Stream {
@@ -107,8 +118,61 @@ export class ScreenService {
   private ended = false;
   /** Who last asked for the screen: told `screen.stopped` when the helper gives up before a stream exists. */
   private lastPid?: string;
+  private standing?: StandingBanner;
+  private readonly extra = new Set<(m: HelperMessage) => void>();
 
   constructor(private readonly h: ScreenHost) {}
+
+  /** Service mode: messages that are not about the screen (consent.result, sas.typed, presence, help.request) go to these listeners. */
+  onHelperMessage(fn: (m: HelperMessage) => void): () => void {
+    this.extra.add(fn);
+    return () => this.extra.delete(fn);
+  }
+
+  /** Starts the helper if needed (null = ready, else the reason). Used by the service's dialogs and standing banner. */
+  startHelper(): Promise<string | null> {
+    return this.ensureHelper();
+  }
+
+  /** Sends one message to the helper and waits for the first helper message `match` accepts. */
+  async helperRequest(msg: { t: string; [k: string]: unknown }, match: (m: HelperMessage) => boolean, timeoutMs: number): Promise<HelperMessage | "gone" | "timeout" | "unavailable"> {
+    const e = await this.ensureHelper();
+    if (e) return "unavailable";
+    const wait = this.expect(match, timeoutMs);
+    if (!this.toHelper(msg)) {
+      this.failWaiters();
+      return "unavailable";
+    }
+    return wait;
+  }
+
+  helperSend(msg: { t: string; [k: string]: unknown }): boolean {
+    return this.toHelper(msg);
+  }
+
+  /**
+   * Shows (or, with null, removes) the banner that stands while a technician is connected, whatever they are doing. True once the helper confirmed it is on screen.
+   * While the screen is being viewed the viewing banner replaces it and the standing one comes back afterwards.
+   */
+  async setStandingBanner(spec: StandingBanner | null): Promise<boolean> {
+    this.standing = spec ?? undefined;
+    if (!spec) {
+      if (!this.stream && !this.starting) {
+        if (this.bannerUp) this.toHelper({ t: "banner.hide" });
+        this.bannerUp = false;
+        this.bannerShown = false;
+      }
+      return true;
+    }
+    if (this.stream || this.starting) return this.bannerShown;
+    const e = await this.ensureHelper();
+    if (e) return false;
+    return this.showRaw(spec.lines, spec.buttons);
+  }
+
+  get hasStandingBanner(): boolean {
+    return this.standing !== undefined;
+  }
 
   private now(): number {
     return (this.h.now ?? Date.now)();
@@ -336,7 +400,11 @@ export class ScreenService {
       mode === "controlling"
         ? [`Right now: ${name} is controlling your screen with your mouse and keyboard.`, "Click Stop at any time to end it."]
         : [`Right now: ${name} is viewing your screen.`, "Click Stop at any time to end it."];
-    const buttons = [{ name: "stop", label: "Stop" }, ...(mode === "controlling" ? [{ name: "stop_control", label: "Stop control" }] : []), { name: "chat", label: "Chat with IT" }];
+    const buttons = [this.h.unattended ? { name: "end", label: "End session" } : { name: "stop", label: "Stop" }, ...(mode === "controlling" ? [{ name: "stop_control", label: "Stop control" }] : []), { name: "chat", label: "Chat with IT" }];
+    return this.showRaw(lines, buttons);
+  }
+
+  private async showRaw(lines: string[], buttons: Array<{ name: string; label: string }>): Promise<boolean> {
     // A banner that is already up stays confirmed while its text is replaced; a new one is not until the helper says so.
     if (!this.bannerUp) this.bannerShown = false;
     // Every update has its own number and only the helper's echo of that number confirms it: an older update that is
@@ -352,6 +420,10 @@ export class ScreenService {
 
   private hideBannerIfIdle(): void {
     if (this.stream || this.starting) return;
+    if (this.standing) {
+      void this.showRaw(this.standing.lines, this.standing.buttons);
+      return;
+    }
     if (this.bannerUp) this.toHelper({ t: "banner.hide" });
     this.bannerUp = false;
     this.bannerShown = false;
@@ -457,9 +529,12 @@ export class ScreenService {
     this.stream = undefined;
     await this.stopControl(reason === "technician" ? "view_stopped" : reason);
     this.toHelper({ t: "capture.stop" });
-    this.bannerUp && this.toHelper({ t: "banner.hide" });
-    this.bannerUp = false;
-    this.bannerShown = false;
+    if (this.standing && this.bannerUp) void this.showRaw(this.standing.lines, this.standing.buttons);
+    else {
+      this.bannerUp && this.toHelper({ t: "banner.hide" });
+      this.bannerUp = false;
+      this.bannerShown = false;
+    }
     const durationMs = Math.max(0, this.now() - s.startedAt);
     const failed = reason === "helper" || reason === "permission" || reason === "error";
     this.h.log.append({ type: "screen_view_finished", participantId: s.pid, outcome: failed ? "failure" : "success", detail: { durationMs, frames: s.frames, stoppedBy: this.mapStoppedBy(reason) } });
@@ -492,6 +567,7 @@ export class ScreenService {
   // ------------------------------------------------------ helper events
   private onHelper(m: HelperMessage): void {
     for (const w of [...this.waiters]) if (w.match(m)) w.resolve(m);
+    for (const fn of [...this.extra]) fn(m);
     switch (m.t) {
       case "banner.shown":
         this.bannerShown = true;
@@ -501,6 +577,7 @@ export class ScreenService {
         this.bannerUp = false;
         this.h.log.append({ type: "banner_closed", outcome: "failure" });
         void this.stopView("helper");
+        if (this.standing) this.h.onBannerLost?.();
         return;
       case "banner.button":
         void this.onButton(m.name);
@@ -550,6 +627,12 @@ export class ScreenService {
       this.h.ui.notify({ kind: "info", text: "To write to IT, type: say <your message>" });
       return;
     }
+    // Service mode: "End session" ends the whole session for everyone (audited ended_by_person); nothing else is left to revoke.
+    if (name === "end" && this.h.unattended && this.h.onEnd) {
+      this.h.log.append({ type: "banner_button", outcome: "success", detail: { button: name } });
+      this.h.onEnd();
+      return;
+    }
     // Local first (checklist 30): the policy is changed here, before anything is sent to the server.
     const caps: Capability[] = name === "stop_control" ? ["control"] : ["view", "control"];
     this.h.log.append({ type: "banner_button", outcome: "success", detail: { button: name } });
@@ -567,6 +650,11 @@ export class ScreenService {
     this.bannerUp = false;
     this.failWaiters();
     if (this.stream) void this.stopView("helper");
+    // A standing banner has to come back on the fresh helper; if it cannot, the session owner decides (service mode ends it while someone is there).
+    if (this.standing) {
+      const st = this.standing;
+      void this.showRaw(st.lines, st.buttons).then((ok) => (ok ? undefined : this.h.onBannerLost?.()));
+    }
   }
 
   private onHelperGiveUp(): void {
@@ -578,6 +666,7 @@ export class ScreenService {
     if (this.stream) void this.stopView("helper");
     else if (pid) this.h.sendCtl(pid, { t: "screen.stopped", reason: "helper" });
     this.h.ui.notify({ kind: "warning", text: "The screen helper stopped working, so screen sharing was ended." });
+    if (this.standing) this.h.onBannerLost?.();
   }
 
   // -------------------------------------------------------------- video

@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
-import { LIMITS } from "@t-assistance/protocol";
+import { ALL_CAPABILITIES, LIMITS, type Capability } from "@t-assistance/protocol";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -32,6 +32,24 @@ export interface AgentConfig {
    * null = `ta-helper(.exe)` next to agent.config.json, where IT installs it.
    */
   helperPath: string | null;
+  /**
+   * Service mode on an enrolled company computer (design D4). Read ONLY from this file, which only an administrator or root can write;
+   * the server never changes it. Absent = this agent cannot run as a service.
+   */
+  unattended?: UnattendedConfig;
+}
+
+export interface UnattendedConfig {
+  /** The local cap: the most any unattended session may ever be given, whatever the server's policy says. */
+  maxCaps: Capability[];
+  /** false = nobody-present sessions are always refused on this computer, whatever the server's policy says. */
+  allowWhenNobody: boolean;
+  /** The project's public (anon) key for the Realtime doorbell. Public by design. Also read from enrol.json. */
+  anonKey?: string;
+  /** IANA time zone for the policy hours as seen by this computer (default: the computer's own). */
+  timeZone?: string;
+  /** Development only: the Realtime websocket URL (loopback ws://). In production it is derived from the function URL. */
+  realtimeUrl?: string;
 }
 
 export interface LoadConfigOptions {
@@ -94,7 +112,7 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
     }
   }
   if (typeof file !== "object" || file === null || Array.isArray(file)) throw new ConfigError("agent.config.json must be an object");
-  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir", "transport", "tenant", "helperPath"]);
+  const known = new Set(["serverUrl", "requireSas", "maxFileBytes", "downloadDir", "transport", "tenant", "helperPath", "unattended"]);
   for (const k of Object.keys(file)) if (!known.has(k)) throw new ConfigError(`unknown setting "${k}" in agent.config.json`);
 
   let serverUrl = typeof file.serverUrl === "string" ? file.serverUrl : "";
@@ -139,7 +157,43 @@ export function loadAgentConfig(opts: LoadConfigOptions = {}): AgentConfig {
       tenant = file.tenant;
     }
   } else if (file.tenant !== undefined) throw new ConfigError("tenant is only used with transport talio");
-  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir, helperPath };
+  let unattended: UnattendedConfig | undefined;
+  if (file.unattended !== undefined) {
+    if (transport !== "talio") throw new ConfigError("unattended is only used with transport talio");
+    // The tenant key says which company this computer belongs to: a service that could enrol with any company's file would be one stolen enrol.json away from joining a stranger's server account.
+    if (!tenant) throw new ConfigError("unattended needs the company's 16 character tenant key in agent.config.json");
+    unattended = parseUnattended(file.unattended, production);
+  }
+  return { dev, serverUrl: url.origin + url.pathname.replace(/\/+$/, ""), transport, ...(tenant ? { tenant } : {}), requireSas, maxFileBytes, downloadDir, helperPath, ...(unattended ? { unattended } : {}) };
+}
+
+/** The `unattended` block of agent.config.json. Strict: an unknown setting or a bad value is an error, never silently ignored. */
+export function parseUnattended(raw: unknown, production: boolean): UnattendedConfig {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new ConfigError("unattended must be an object");
+  const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!["maxCaps", "allowWhenNobody", "anonKey", "timeZone", "realtimeUrl"].includes(k)) throw new ConfigError(`unknown setting "unattended.${k}" in agent.config.json`);
+  if (!Array.isArray(o.maxCaps) || o.maxCaps.some((c) => typeof c !== "string" || !(ALL_CAPABILITIES as readonly string[]).includes(c))) throw new ConfigError("unattended.maxCaps must be a list of capability names");
+  if (typeof o.allowWhenNobody !== "boolean") throw new ConfigError("unattended.allowWhenNobody must be true or false");
+  const out: UnattendedConfig = { maxCaps: [...new Set(o.maxCaps as Capability[])], allowWhenNobody: o.allowWhenNobody };
+  if (o.anonKey !== undefined) {
+    if (typeof o.anonKey !== "string" || !/^[A-Za-z0-9._-]{20,2048}$/.test(o.anonKey)) throw new ConfigError("unattended.anonKey is not a valid public key");
+    out.anonKey = o.anonKey;
+  }
+  if (o.timeZone !== undefined) {
+    if (typeof o.timeZone !== "string") throw new ConfigError("unattended.timeZone must be a time zone name");
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: o.timeZone });
+    } catch {
+      throw new ConfigError("unattended.timeZone is not a known time zone");
+    }
+    out.timeZone = o.timeZone;
+  }
+  if (o.realtimeUrl !== undefined) {
+    if (production) throw new ConfigError("unattended.realtimeUrl is only accepted in a development run");
+    if (typeof o.realtimeUrl !== "string" || !/^wss?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(o.realtimeUrl)) throw new ConfigError("unattended.realtimeUrl must be a loopback ws:// URL");
+    out.realtimeUrl = o.realtimeUrl;
+  }
+  return out;
 }
 
 /** ws(s):// URL of the signaling endpoint. */

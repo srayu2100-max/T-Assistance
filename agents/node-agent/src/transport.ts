@@ -17,7 +17,7 @@ export interface SignalLink {
   readonly open: boolean;
   send(msg: ClientToServer): boolean;
   /** Says goodbye (`end` first when asked) and closes. */
-  close(opts: { sendEnd: boolean }): Promise<void>;
+  close(opts: { sendEnd: boolean; by?: "person" }): Promise<void>;
 }
 export interface SignalTransport {
   join(body: Record<string, unknown>): Promise<JoinOutcome>;
@@ -52,9 +52,9 @@ export class WsTransport implements SignalTransport {
       const link: SignalLink = {
         get open() { return ws.readyState === WebSocket.OPEN; },
         send: (m) => { if (ws.readyState !== WebSocket.OPEN) return false; ws.send(JSON.stringify(m)); return true; },
-        close: async ({ sendEnd }) => {
+        close: async ({ sendEnd, by }) => {
           if (ws.readyState === WebSocket.OPEN) {
-            if (sendEnd) await new Promise<void>((r) => { const t = setTimeout(r, 1500); ws.send(JSON.stringify({ type: "end" }), () => (clearTimeout(t), r())); });
+            if (sendEnd) await new Promise<void>((r) => { const t = setTimeout(r, 1500); ws.send(JSON.stringify({ type: "end", ...(by ? { by } : {}) }), () => (clearTimeout(t), r())); });
             ws.close(1000); setTimeout(() => ws.terminate(), 1000).unref();
           } else ws.terminate();
         },
@@ -82,7 +82,11 @@ export class TalioTransport implements SignalTransport {
   private sessionId = ""; private token = ""; private counter = 0; private after = 0; private stopped = false; private failures = 0;
   /** Review M3: everything except the long poll goes out one at a time, in order, so counters reach the server in order. */
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly config: AgentConfig, private readonly key: () => CryptoKey | undefined, private readonly fetchFn: typeof fetch = fetch) {}
+  /**
+   * `signer` replaces the in-process key: service mode signs with the device key, which never leaves `ta-helper devkey` (design D4).
+   * The proof string is the same either way (the session's endpoint record is bound to the same key).
+   */
+  constructor(private readonly config: AgentConfig, private readonly key: () => CryptoKey | undefined, private readonly fetchFn: typeof fetch = fetch, private readonly signer?: (data: Uint8Array) => Promise<Uint8Array>) {}
   setSession(sessionId: string, token: string): void { this.sessionId = sessionId; this.token = token; }
   async join(body: Record<string, unknown>): Promise<JoinOutcome> {
     const res = await this.fetchFn(`${this.config.serverUrl}/join`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify("link" in body ? { ...body, protocol: PROTOCOL_VERSION } : { ...body, tenant: body.tenant ?? this.config.tenant, protocol: PROTOCOL_VERSION }), redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -98,7 +102,8 @@ export class TalioTransport implements SignalTransport {
   private async callNow(action: string, body: unknown, timeoutMs: number): Promise<{ status: number; json: any }> {
     const text = JSON.stringify(body), ctr = ++this.counter;
     const digest = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString("hex");
-    const sig = await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.key() as CryptoKey, new TextEncoder().encode(`${PROOF_DOMAIN}${action}\n${this.sessionId}\n${ctr}\n${digest}`));
+    const data = new TextEncoder().encode(`${PROOF_DOMAIN}${action}\n${this.sessionId}\n${ctr}\n${digest}`);
+    const sig = this.signer ? await this.signer(data) : await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.key() as CryptoKey, data);
     const res = await this.fetchFn(`${this.config.serverUrl}/${action}`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs), body: text,
       headers: { "content-type": "application/json", authorization: `Bearer ${this.token}`, "x-ta-session": this.sessionId, "x-ta-counter": String(ctr), "x-ta-proof": b64url(sig) } });
     return { status: res.status, json: await res.json().catch(() => ({})) };
@@ -118,7 +123,7 @@ export class TalioTransport implements SignalTransport {
     const link: SignalLink = {
       get open() { return !self.stopped; },
       send: (m) => { if (self.stopped) return false; void self.send(m, h); return true; },
-      close: async ({ sendEnd }) => { if (sendEnd) await self.send({ type: "end" }, h).catch(() => undefined); self.stopped = true; },
+      close: async ({ sendEnd, by }) => { if (sendEnd) await self.send({ type: "end", ...(by ? { by } : {}) }, h).catch(() => undefined); self.stopped = true; },
     };
     const lose = (code: number) => { if (this.stopped) return; this.stopped = true; if (!welcomed) fail(new SignalClosed(code)); else h.onClose(code); };
     void (async () => {

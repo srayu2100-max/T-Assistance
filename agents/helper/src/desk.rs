@@ -35,6 +35,7 @@ const KNOWN: &[&str] = &[
     "banner.hide",
     "consent.ask",
     "sas.ask",
+    "file.ask",
     "permission.check",
     "permission.request",
     "presence",
@@ -52,6 +53,11 @@ const H264_KEY_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_BANNER_LINES: usize = 6;
 const MAX_BANNER_BUTTONS: usize = 3;
 const MAX_TEXT_CHARS: usize = 200;
+const MAX_CAPS: usize = 16;
+/// "Get help" text limit (design D6).
+pub const MAX_HELP_CHARS: usize = 500;
+/// The capability names the protocol knows; the consent dialog lists them in plain words.
+const KNOWN_CAPS: &[&str] = &["view", "control", "chat", "sysinfo", "shell", "files_push", "files_pull", "files_manage", "registry_write", "elevated"];
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic in another thread must not turn into a second one here; the data is plain state.
@@ -101,6 +107,10 @@ struct Desk {
     shared: Arc<Shared>,
     banner: Box<dyn Banner>,
     perms: Box<dyn Perms>,
+    ui: Box<dyn Ui>,
+    /// A consent or code dialog is open (one at a time: the agent asks, waits, then asks the next).
+    dialog_open: Arc<AtomicBool>,
+    tray_on: bool,
     running: Option<Capturing>,
     last_input_error: Option<Instant>,
 }
@@ -193,10 +203,146 @@ impl Desk {
                 }
                 None => self.out.error("bad_message", "unknown permission kind")?,
             },
-            // consent.ask, sas.ask, presence and tray.enable belong to the unattended milestone (M4).
+            "consent.ask" => self.consent_ask(msg)?,
+            "sas.ask" => self.sas_ask(msg)?,
+            "file.ask" => self.file_ask(msg)?,
+            "presence" => {
+                let p = self.ui.presence();
+                let present = p.console_user.is_some() && !p.locked;
+                self.out.json(&json!({ "t": "presence", "present": present, "locked": p.locked, "idleS": p.idle_s.unwrap_or(0), "user": p.console_user.unwrap_or_default() }))?;
+            }
+            "tray.enable" => self.tray_enable()?,
             _ => self.out.error("unsupported", &format!("{t} is not available in this helper build"))?,
         }
         Ok(true)
+    }
+
+    // ------------------------------------------------------------------ unattended dialogs (design 5.4, D6)
+
+    /// One line for the dialog: name (account, company, department), every part cleaned and bounded.
+    fn who(msg: &Value) -> Option<String> {
+        let t = msg.get("technician")?;
+        let name = clean_text(str_field(t, "displayName")?);
+        if name.is_empty() {
+            return None;
+        }
+        let extra: Vec<String> = ["account", "company", "department"].iter().filter_map(|k| str_field(t, k)).map(clean_text).filter(|s| !s.is_empty()).collect();
+        Some(if extra.is_empty() { name } else { format!("{name} ({})", extra.join(", ")) })
+    }
+
+    fn consent_ask(&mut self, msg: &Value) -> Result<(), ProtoError> {
+        let who = match Self::who(msg) {
+            Some(w) => w,
+            None => return self.out.error("bad_message", "consent.ask needs a technician"),
+        };
+        let caps: Vec<String> = match msg.get("caps").and_then(Value::as_array) {
+            Some(a) if !a.is_empty() && a.len() <= MAX_CAPS && a.iter().all(|c| c.as_str().is_some_and(|c| KNOWN_CAPS.contains(&c))) => a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect(),
+            _ => return self.out.error("bad_message", "consent.ask needs a list of known capabilities"),
+        };
+        let reason = msg.get("reason").and_then(Value::as_str).map(|r| r.chars().filter(|c| !c.is_control() || *c == '\n').take(500).collect::<String>()).filter(|r| !r.is_empty());
+        let secs = msg.get("timeoutS").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
+        let digits = msg.get("sasDigitsLength").and_then(Value::as_u64).unwrap_or(6).clamp(4, 8) as usize;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return self.out.error("busy", "another dialog is open");
+        }
+        let (out, open, asked) = (self.out.clone(), self.dialog_open.clone(), caps.clone());
+        self.ui.consent(
+            ConsentRequest { technician: who, caps, reason, timeout: Duration::from_secs(secs), sas_digits: digits },
+            Box::new(move |a| {
+                open.store(false, Ordering::SeqCst);
+                // Allowed grants exactly what was asked (all of it or none: the dialog lists it and has one Allow button).
+                let granted = if a == ConsentAnswer::Allowed { json!(asked) } else { Value::Null };
+                let _ = out.json(&json!({ "t": "consent.result", "granted": granted }));
+            }),
+        );
+        Ok(())
+    }
+
+    fn file_ask(&mut self, msg: &Value) -> Result<(), ProtoError> {
+        let who = match Self::who_name(msg) {
+            Some(w) => w,
+            None => return self.out.error("bad_message", "file.ask needs a technician"),
+        };
+        let path: String = match str_field(msg, "path") {
+            Some(p) => clean_text(p).chars().take(1000).collect(),
+            None => return self.out.error("bad_message", "file.ask needs a path"),
+        };
+        if path.is_empty() {
+            return self.out.error("bad_message", "file.ask needs a path");
+        }
+        let id = match str_field(msg, "id") {
+            Some(i) if !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => i.to_string(),
+            _ => return self.out.error("bad_message", "file.ask needs an id"),
+        };
+        let size = msg.get("size").and_then(Value::as_u64);
+        let secs = msg.get("timeoutS").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return self.out.error("busy", "another dialog is open");
+        }
+        let (out, open) = (self.out.clone(), self.dialog_open.clone());
+        self.ui.file(
+            FileRequest { technician: who, path, size, timeout: Duration::from_secs(secs) },
+            Box::new(move |a| {
+                open.store(false, Ordering::SeqCst);
+                let _ = out.json(&json!({ "t": "file.result", "id": id, "allowed": a == ConsentAnswer::Allowed }));
+            }),
+        );
+        Ok(())
+    }
+
+    fn sas_ask(&mut self, msg: &Value) -> Result<(), ProtoError> {
+        let who = match Self::who_name(msg) {
+            Some(w) => w,
+            None => return self.out.error("bad_message", "sas.ask needs a technician"),
+        };
+        let digits = msg.get("digits").and_then(Value::as_u64).unwrap_or(6).clamp(4, 8) as usize;
+        let secs = msg.get("timeoutS").and_then(Value::as_u64).unwrap_or(120).clamp(1, 600);
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return self.out.error("busy", "another dialog is open");
+        }
+        let (out, open) = (self.out.clone(), self.dialog_open.clone());
+        self.ui.sas(
+            SasRequest { technician: who, digits, timeout: Duration::from_secs(secs) },
+            Box::new(move |a| {
+                open.store(false, Ordering::SeqCst);
+                let _ = match a {
+                    SasAnswer::Typed(d) if d.len() == digits && d.bytes().all(|b| b.is_ascii_digit()) => out.json(&json!({ "t": "sas.typed", "digits": d })),
+                    _ => out.error("cancelled", "no code was entered"),
+                };
+            }),
+        );
+        Ok(())
+    }
+
+    fn who_name(msg: &Value) -> Option<String> {
+        let name = clean_text(str_field(msg, "technician")?);
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+
+    fn tray_enable(&mut self) -> Result<(), ProtoError> {
+        if self.tray_on {
+            return Ok(());
+        }
+        let out = self.out.clone();
+        // The problem text is the person's own words: bounded, no control characters except line breaks; nothing else leaves this process.
+        let on_help = move |text: String| {
+            let problem: String = text.chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_HELP_CHARS).collect();
+            let problem = problem.trim().to_string();
+            if !problem.is_empty() {
+                let _ = out.json(&json!({ "t": "help.request", "problem": problem }));
+            }
+        };
+        match self.ui.tray(Box::new(on_help)) {
+            Ok(()) => {
+                self.tray_on = true;
+                Ok(())
+            }
+            Err(e) => self.out.error("tray_unavailable", &clean_text(&e)),
+        }
     }
 
     fn displays(&mut self) -> Result<(), ProtoError> {
@@ -593,7 +739,7 @@ where
     let shared = Arc::new(Shared { gate: Mutex::new(Gate::default()), capture: Mutex::new(p.capture), injector: Mutex::new(p.injector) });
     spawn_banner_events(rx, out.clone(), shared.clone());
     let h264_unavailable = p.h264.availability().err();
-    let mut desk = Desk { out, name: p.name, encoders: p.encoders, h264: p.h264, h264_unavailable, unsupported: p.unsupported, features: p.features, shared, banner: p.banner, perms: p.perms, running: None, last_input_error: None };
+    let mut desk = Desk { out, name: p.name, encoders: p.encoders, h264: p.h264, h264_unavailable, unsupported: p.unsupported, features: p.features, shared, banner: p.banner, perms: p.perms, ui: p.ui, dialog_open: Arc::new(AtomicBool::new(false)), tray_on: false, running: None, last_input_error: None };
     let result = pump(r, &mut desk);
     // The screen is not captured, no key stays pressed and no banner is left behind, whatever ended the loop.
     desk.capture_stop();

@@ -27,12 +27,26 @@ export interface ShellHandlers {
   onExit(exit: ShellExit): void;
 }
 
+/**
+ * Who a command runs as in service mode (design D4). Attended agents never set it (the agent itself is the signed-in user).
+ * `user`: the signed-in person. Windows: `ta-helper runas-user` (their token, in a job); macOS: `uid`/`gid` of the console user.
+ * `system`: SYSTEM or root, only when the `elevated` capability is effective.
+ */
+export interface ExecContext {
+  runsAs: "user" | "system";
+  uid?: number;
+  gid?: number;
+  home?: string;
+  user?: string;
+}
+
 export interface ShellRequest {
   participantId: string;
   id: string;
   shell: ShellKind;
   command: string;
   timeoutMs?: number;
+  exec?: ExecContext;
 }
 
 export interface ShellRunnerOptions {
@@ -213,17 +227,21 @@ export class ShellRunner {
     let file = shellFile;
     let args = shellArgs.args;
     let verbatim = shellArgs.verbatim;
+    const asUser = req.exec?.runsAs === "user";
     if (!posix) {
       file = this.opts.helperPath as string;
-      args = ["job", "--", quoteWindowsArg(shellFile), ...(shellArgs.verbatim ? shellArgs.args : shellArgs.args.map(quoteWindowsArg))];
+      args = [asUser ? "runas-user" : "job", "--", quoteWindowsArg(shellFile), ...(shellArgs.verbatim ? shellArgs.args : shellArgs.args.map(quoteWindowsArg))];
       verbatim = true;
     }
+    const userEnv: NodeJS.ProcessEnv = {};
+    if (posix && asUser && req.exec?.user) Object.assign(userEnv, { USER: req.exec.user, LOGNAME: req.exec.user, ...(req.exec.home ? { HOME: req.exec.home } : {}) });
     const spawnFn = this.opts.spawn ?? spawn;
     let child: ChildProcess;
     try {
       child = spawnFn(file, args, {
-        cwd: this.opts.home,
-        env: childEnv(this.opts.env ?? process.env),
+        cwd: asUser && req.exec?.home ? req.exec.home : this.opts.home,
+        env: { ...childEnv(this.opts.env ?? process.env), ...userEnv },
+        ...(posix && asUser && req.exec?.uid !== undefined ? { uid: req.exec.uid, ...(req.exec.gid !== undefined ? { gid: req.exec.gid } : {}) } : {}),
         stdio: ["ignore", "pipe", "pipe"],
         detached: posix,
         windowsHide: true,

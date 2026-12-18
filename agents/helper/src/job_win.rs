@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-struct Owned(HANDLE);
+pub(crate) struct Owned(pub(crate) HANDLE);
 impl Drop for Owned {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
@@ -43,16 +43,16 @@ impl Drop for Owned {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn last_error(what: &str) -> String {
+pub(crate) fn last_error(what: &str) -> String {
     format!("{what} failed (Windows error {})", unsafe { GetLastError() })
 }
 
 /// A job whose only limit is kill-on-close. Dropping it kills everything still inside.
-fn create_job() -> Result<Owned, String> {
+pub(crate) fn create_job() -> Result<Owned, String> {
     unsafe {
         let job = CreateJobObjectW(null(), null());
         if job.is_null() {
@@ -88,7 +88,7 @@ fn selftest() -> ExitCode {
     }
 }
 
-fn inheritable_std(which: u32) -> HANDLE {
+pub(crate) fn inheritable_std(which: u32) -> HANDLE {
     unsafe {
         let h = GetStdHandle(which);
         if !h.is_null() && h != INVALID_HANDLE_VALUE {

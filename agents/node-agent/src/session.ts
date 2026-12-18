@@ -3,6 +3,8 @@ import { hostname as osHostname, userInfo } from "node:os";
 import {
   HELLO_PROOF_DOMAIN,
   HELP_URL,
+  bytesToBase64Url,
+  deviceCommitMessage,
   LIMITS,
   SasRoundLimiter,
   type SasRoundLimits,
@@ -31,18 +33,23 @@ import { createDtlsIdentity, type DtlsIdentity, type DtlsIdentityFactory } from 
 import type { LocalLog } from "./locallog.js";
 import type { JoinTicketSource } from "./ticket.js";
 import { collectSystemInfo } from "./ops/sysinfo.js";
-import { ShellRunner } from "./ops/shell.js";
+import { ShellRunner, type ExecContext } from "./ops/shell.js";
+import type { FileIo } from "./ops/fileio.js";
 import { ScreenService } from "./ops/screen.js";
 import { HelperClient, type SpawnFn } from "./helper.js";
 import { existsSync } from "node:fs";
 import { Peer } from "./peer.js";
-import { AGENT_CAPABILITIES, AgentPolicy } from "./policy.js";
+import { AGENT_CAPABILITIES, AgentPolicy, UNATTENDED_CAPABILITIES } from "./policy.js";
+import type { DeviceKey } from "./service/devkey.js";
+import type { RunAs } from "./service/runas.js";
+import type { PresenceReading } from "./service/unattended.js";
 import { RequestHandler } from "./requests.js";
 import type { BannerState, EmployeeUi, UserCommand } from "./ui/types.js";
 
 export const AGENT_VERSION = "0.1.0";
 
-export type SessionEndReason = "employee" | "server" | "signaling_lost" | "error";
+/** `person`: the person at the computer pressed End session on the banner (service mode). `policy`: the computer's own rules ended it (maxMinutes, banner lost). */
+export type SessionEndReason = "employee" | "server" | "signaling_lost" | "error" | "person" | "policy";
 export interface SessionResult {
   reason: SessionEndReason;
   message?: string;
@@ -68,6 +75,8 @@ export interface AgentSessionOptions {
   shell?: ShellRunner;
   /** Absolute path of ta-helper (see resolveHelperPath): Windows shell jobs, and screen and control on Windows and macOS. */
   helperPath?: string;
+  /** Service mode: how to start `ta-helper desk` inside the signed-in person's session. */
+  helperCommand?: () => { file: string; args: string[] } | null;
   /** Tests run a fake helper in place of the binary. */
   helperSpawn?: SpawnFn;
   helperEnv?: NodeJS.ProcessEnv;
@@ -85,6 +94,35 @@ export interface AgentSessionOptions {
   ticket?: JoinTicketSource;
   /** Waits before the retries of a link join after a network error or 429 (default 5 s, 15 s, 45 s). Tests use less. */
   linkRetryDelaysMs?: number[];
+  /** Service mode: this session is a Jump to an enrolled company computer that the device already accepted (design D4, 5.4). */
+  unattended?: UnattendedSessionOptions;
+}
+
+/** Everything the service hands the session after `device.session-accept`. The rules (ask, notify, senior, caps) are applied by the service's UI, not here. */
+export interface UnattendedSessionOptions {
+  sessionId: string;
+  /** Shown once by `device.session-accept`. */
+  endpointToken: string;
+  /** Signs `deviceSig` and the proof of every endpoint request; the key itself stays in the helper. */
+  deviceKey: DeviceKey;
+  /** What the owner asked for (the jump message): the first consent decision is made for this list. */
+  requested: Capability[];
+  runas: RunAs;
+  /**
+   * This Jump came from "Get help" (a queue Accept): the server made an ATTENDED session. The person who asked is at the computer; they are asked for consent
+   * and type the security code, there is no device key step, no policy mode and no `elevated`.
+   */
+  attended?: boolean;
+  /** File bytes are read and written by a child running as the signed-in person (review H1). */
+  fileIo: (exec: ExecContext) => FileIo;
+  /** `ask`: the typed security code is required on top of the device key. */
+  typedCode: boolean;
+  /** The session ends itself after this many minutes (the server also ends it). */
+  maxMinutes: number;
+  /** The computer refuses (after accepting, because the person's 60 s answer outlasts the server's 30 s accept window): `session-refuse` and end. */
+  refuse(reason: "declined_by_employee" | "policy_denied" | "local_cap"): Promise<void>;
+  /** Who is at the computer right now (read when a technician arrives and again while the session runs). */
+  presence(): Promise<PresenceReading>;
 }
 
 class StartError extends Error {
@@ -134,6 +172,7 @@ export class AgentSession {
   readonly screen: ScreenService;
   private readonly shell: ShellRunner;
   private readonly platform: NodeJS.Platform;
+  private readonly caps: readonly Capability[];
   private readonly signalLossMs: number;
   private readonly reconnectDelayMs: number;
   private readonly opTimeoutMs: number;
@@ -164,10 +203,14 @@ export class AgentSession {
 
   constructor(private readonly o: AgentSessionOptions) {
     this.platform = o.platform ?? process.platform;
-    this.policy = new AgentPolicy(o.config.requireSas);
+    const unattendedCaps = o.unattended && !o.unattended.attended;
+    this.caps = unattendedCaps ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES;
+    this.policy = new AgentPolicy(o.config.requireSas, unattendedCaps ? UNATTENDED_CAPABILITIES : AGENT_CAPABILITIES);
     this.sasRounds = new SasRoundLimiter(o.sasRoundLimits);
     this.shell = o.shell ?? new ShellRunner({ home: o.home, platform: this.platform, helperPath: o.helperPath });
-    this.transport = o.transport ?? (o.config.transport === "talio"
+    this.transport = o.transport ?? (o.unattended
+      ? new TalioTransport(o.config, () => undefined, undefined, (d) => o.unattended!.deviceKey.sign(d))
+      : o.config.transport === "talio"
       ? new TalioTransport(o.config, () => this.privateKey)
       : new WsTransport(o.config, async (nonce) => {
           const data = new TextEncoder().encode(HELLO_PROOF_DOMAIN + this.sessionId + "\n" + nonce);
@@ -184,7 +227,7 @@ export class AgentSession {
       platform: this.platform,
       allowSynthetic: o.config.dev,
       makeHelper: (handlers) =>
-        new HelperClient({ helperPath: o.helperPath ?? "", spawn: o.helperSpawn, env: o.helperEnv, maxRestarts: o.helperRestarts, ...handlers }),
+        new HelperClient({ helperPath: o.helperPath ?? "", spawn: o.helperSpawn, env: o.helperEnv, maxRestarts: o.helperRestarts, ...(o.helperCommand ? { command: o.helperCommand } : {}), ...handlers }),
       opAuthorize: (m) => this.opAuthorize(m),
       opResult: (id, outcome, detail) => this.opResult(id, outcome, detail),
       nameOf: (pid) => this.known.get(pid)?.name ?? "A technician",
@@ -192,7 +235,9 @@ export class AgentSession {
       sink: (pid) => this.peers.get(pid)?.screenSink(),
       revokeLocal: (caps, reason) => this.revokeLocal(caps, reason),
       bannerConfirmTimeoutMs: o.bannerConfirmTimeoutMs,
+      ...(o.unattended ? { unattended: true, onEnd: () => void this.end("person"), onBannerLost: () => void this.onBannerLost() } : {}),
     });
+    (o.ui as { attachScreen?(s: ScreenService): void }).attachScreen?.(this.screen);
     this.requests = new RequestHandler({
       screen: this.screen,
       config: o.config,
@@ -209,6 +254,7 @@ export class AgentSession {
       opResult: (id, outcome, detail) => this.opResult(id, outcome, detail),
       nameOf: (pid) => this.known.get(pid)?.name ?? "A technician",
       peerOf: (pid) => this.peers.get(pid),
+      ...(o.unattended ? { runas: o.unattended.runas, userFileIo: o.unattended.fileIo, onDeviceVerified: (pid: string) => void this.onDeviceVerified(pid) } : {}),
     });
   }
 
@@ -252,6 +298,37 @@ export class AgentSession {
     }
     return this.result;
   }
+
+  /**
+   * Service mode: the Jump was accepted, so there is no code to type and no ticket. The session is connected at once; the first consent decision is made for the
+   * owner as soon as the first snapshot arrives (the server made them `active` with nothing consented, 4.4).
+   */
+  async runUnattended(): Promise<SessionResult> {
+    const u = this.o.unattended;
+    if (!u) throw new Error("not an unattended session");
+    this.o.ui.onCommand((c) => this.onUserCommand(c));
+    await this.checkHelper();
+    this.sessionId = u.sessionId;
+    this.endpointToken = u.endpointToken;
+    this.transport.setSession(this.sessionId, this.endpointToken);
+    this.o.log.append({ type: "session_joined", sessionId: this.sessionId, outcome: "success", detail: { server: this.o.config.serverUrl, via: "device" } });
+    try {
+      await this.refreshIce(true);
+      await this.connectOnce();
+      this.maxTimer = setTimeout(() => {
+        this.o.ui.notify({ kind: "warning", text: "The time this computer allows for a session is over. Ending it." });
+        void this.end("policy", "maxMinutes");
+      }, u.maxMinutes * 60_000);
+      this.maxTimer.unref();
+    } catch (err) {
+      if (this.ended) return this.result;   // stopped while connecting (the service shut down): nothing more to say or log
+      const msg = err instanceof SignalClosed ? "The support server refused the connection." : "Could not reach the support server.";
+      this.o.ui.notify({ kind: "warning", text: msg });
+      await this.end("error", msg);
+    }
+    return this.result;
+  }
+  private maxTimer?: NodeJS.Timeout;
 
   /**
    * Windows: `ta-helper job --selftest` must pass, or `shell` is refused for the whole session (design D3, fail closed:
@@ -398,11 +475,25 @@ export class AgentSession {
         this.onSignalClosed(code);
       },
     };
-    this.link = await this.transport.connect(handlers);
+    this.connecting = true;
+    try {
+      this.link = await this.transport.connect(handlers);
+    } finally {
+      this.connecting = false;
+    }
+    // The first snapshot can be handled before `connect` returns (the Talio transport delivers it from inside); what it asked to send waits here.
+    for (const m of this.preLink.splice(0)) this.link.send(m);
   }
+  private connecting = false;
+  private readonly preLink: ClientToServer[] = [];
 
   private sendSignal(msg: ClientToServer): boolean {
-    return this.link ? this.link.send(msg) : false;
+    if (this.link) return this.link.send(msg);
+    if (this.connecting) {
+      this.preLink.push(msg);
+      return true;
+    }
+    return false;
   }
 
   private async onSignal(m: ServerToClient): Promise<void> {
@@ -427,6 +518,7 @@ export class AgentSession {
         return;
       case "participant_request":
         this.known.set(m.participant.id, { tech: verified(m.technician), name: verified(m.technician).displayName });
+        this.rolesOf.set(m.participant.id, [...(m.participant.technician.roles ?? [])]);
         this.policy.setCeiling(m.participant.id, m.participant.ceiling);
         this.askParticipant(m.participant.id, m.requested, false);
         return;
@@ -544,13 +636,23 @@ export class AgentSession {
     for (const p of s.participants) {
       const v = verified(p.technician);
       this.known.set(p.id, { tech: v, name: v.displayName });
+      this.rolesOf.set(p.id, [...(p.technician.roles ?? [])]);
       if (p.state === "left" || p.state === "removed" || p.state === "rejected") {
         if (this.policy.has(p.id) || this.peers.has(p.id)) void this.cleanupParticipant(p.id, p.state);
         continue;
       }
       this.policy.setCeiling(p.id, p.ceiling);
+      if (p.isOwner) this.ownerId = p.id;
+      // Service mode: the server made the owner active with nothing consented (4.4); the computer's policy decides, once, as soon as it sees them.
+      if (this.o.unattended && !this.o.unattended.attended && p.isOwner && p.state === "active" && !this.autoAsked.has(p.id)) {
+        this.autoAsked.add(p.id);
+        this.askParticipant(p.id, this.o.unattended.requested, false);
+      }
     }
   }
+  private ownerId = "";
+  private readonly rolesOf = new Map<string, string[]>();
+  private readonly autoAsked = new Set<string>();
 
   private async cleanupParticipant(pid: string, reason: string): Promise<void> {
     // Local first: stop everything this person had running, then forget them.
@@ -578,12 +680,12 @@ export class AgentSession {
     const known = this.known.get(pid);
     if (!known) return;
     this.asking.add(pid);
-    const requested = requestedRaw.filter((c) => (AGENT_CAPABILITIES as readonly Capability[]).includes(c) && !this.policy.isUnavailable(c));
+    const requested = requestedRaw.filter((c) => this.caps.includes(c) && !this.policy.isUnavailable(c));
     void this.enqueueUi(async () => {
       try {
         if (this.ended) return;
         const current = upgrade ? this.policy.consentOf(pid) : [];
-        const dec = await this.o.ui.askParticipant({ participantId: pid, technician: known.tech, requested, upgrade, current });
+        const dec = await this.o.ui.askParticipant({ participantId: pid, technician: known.tech, roles: this.rolesOf.get(pid) ?? [], requested, upgrade, current });
         if (this.ended) return;
         const picked = (dec.granted ?? []).filter((c) => requested.includes(c));
         if (upgrade) {
@@ -597,6 +699,13 @@ export class AgentSession {
           this.policy.setConsent(pid, next, askEach);
           this.sendSignal({ type: "consent", participantId: pid, granted: next, askEachCommand: askEach });
           this.o.log.append({ type: "consent_changed", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { granted: next, askEachCommand: askEach } });
+        } else if (picked.length === 0 && this.o.unattended && pid === this.ownerId) {
+          // The computer says no (the person declined or did not answer in time, the local cap leaves nothing, no banner could be shown): `session-refuse`, never a downgrade.
+          this.policy.remove(pid);
+          const why = dec.refusal ?? "declined_by_employee";
+          this.o.log.append({ type: "unattended_refused", sessionId: this.sessionId, participantId: pid, outcome: "denied", detail: { reason: why, requested } });
+          await this.o.unattended.refuse(why).catch(() => undefined);
+          await this.end("policy", why);
         } else if (picked.length === 0) {
           this.policy.remove(pid);
           this.sendSignal({ type: "consent", participantId: pid, granted: null });
@@ -640,7 +749,19 @@ export class AgentSession {
     const commitment = await computeSasCommitment(identity.fingerprint, nonce);
     if (this.ended || !this.policy.has(pid)) return;
     this.commits.set(pid, { identity, nonce });
-    this.sendSignal({ type: "commit", to: pid, commitment });
+    let deviceSig: string | undefined;
+    if (this.o.unattended && !this.o.unattended.attended) {
+      // Design 4.5: the device key signs the commitment, so a relay that tampers with the mailbox cannot slip in its own fingerprint without a person typing a code.
+      try {
+        deviceSig = bytesToBase64Url(await this.o.unattended.deviceKey.sign(new TextEncoder().encode(deviceCommitMessage(this.sessionId, pid, commitment))));
+      } catch (err) {
+        this.commits.delete(pid);
+        this.o.log.append({ type: "device_sign_failed", sessionId: this.sessionId, participantId: pid, outcome: "failure", detail: { error: String(err) } });
+        return;
+      }
+      if (this.ended || !this.policy.has(pid)) return;
+    }
+    this.sendSignal({ type: "commit", to: pid, commitment, ...(deviceSig ? { deviceSig } : {}) });
   }
 
   private async onOffer(pid: string, sdp: string): Promise<void> {
@@ -690,6 +811,7 @@ export class AgentSession {
           if (this.ended) return;
           if (this.peers.get(pr.participantId) === pr) {
             this.peers.delete(pr.participantId);
+            this.verifyPending.delete(pr.participantId);
             void this.requests.abortFor(pr.participantId);
             this.policy.setSas(pr.participantId, false);
             // A closed connection is not a mismatch: tell the server the SAS no longer holds.
@@ -712,7 +834,81 @@ export class AgentSession {
     }
     if (this.ended || this.peers.get(pid) !== peer) return;
     this.sendSignal({ type: "answer", to: pid, sdp: answer.answerSdp, nonce: commit.nonce });
-    this.confirmSas(pid, peer, answer.sas);
+    // Service mode: no typed code unless the person was asked; the console proves the device key first (`device_verified` on ctl, design 4.5).
+    // An attended (Get help) session has no device key step: the person types the code, as in any attended session.
+    if (this.o.unattended && !this.o.unattended.attended) this.verifyPending.set(pid, { peer, sas: answer.sas });
+    else this.confirmSas(pid, peer, answer.sas);
+  }
+
+  private readonly verifyPending = new Map<string, { peer: Peer; sas: string }>();
+
+  /**
+   * The console checked `deviceSig` against the asset's key and its own pin and says so on `ctl` (4.5 step 3). Accepted once, only for the association this agent committed to
+   * and only while that connection is up. Under `ask` the typed code follows; otherwise the device key replaces it.
+   */
+  private async onDeviceVerified(pid: string): Promise<void> {
+    const u = this.o.unattended;
+    const pv = this.verifyPending.get(pid);
+    if (!u || !pv || this.ended || pv.peer.isClosed || this.peers.get(pid) !== pv.peer) {
+      this.o.log.append({ type: "device_verified_ignored", sessionId: this.sessionId, participantId: pid, outcome: "denied" });
+      return;
+    }
+    this.verifyPending.delete(pid);
+    const name = this.known.get(pid)?.name ?? "the technician";
+    if (u.typedCode) {
+      // Under `ask` both are needed: the device key and the code the person types.
+      const ok = await this.enqueueUi(async () => {
+        if (this.ended || pv.peer.isClosed || this.peers.get(pid) !== pv.peer) return null;
+        const typed = await this.o.ui.enterSas(name);
+        if (this.ended || pv.peer.isClosed || this.peers.get(pid) !== pv.peer) return null;
+        return typed !== null && typed.replace(/\D/g, "") === pv.sas;
+      });
+      if (ok === null) return;
+      if (!ok) {
+        this.sendSignal({ type: "sas_result", participantId: pid, matched: false });
+        this.o.log.append({ type: "sas_mismatch", sessionId: this.sessionId, participantId: pid, outcome: "failure" });
+        await this.afterFailedSas(pid, name, pv.peer);
+        this.refreshPeers();
+        this.banner();
+        return;
+      }
+    }
+    this.policy.setSas(pid, true);
+    this.sendSignal({ type: "sas_result", participantId: pid, matched: true, via: "device_key" });
+    if (u.typedCode) this.sendSignal({ type: "sas_result", participantId: pid, matched: true, via: "typed" });
+    this.o.log.append({ type: "sas_confirmed", sessionId: this.sessionId, participantId: pid, outcome: "success", detail: { via: u.typedCode ? "device_key+typed" : "device_key" } });
+    this.sasRounds.confirm(pid);
+    void this.requests.releaseChat(pid);
+    this.refreshPeers();
+    this.banner();
+  }
+
+  /**
+   * Someone signed in while a session that began with nobody there is running (design 5.4). The banner appears at once; under `ask` the screen view and control are
+   * paused until the person allows them again (commands and the rest go on).
+   */
+  async personArrived(whenPresent: "ask" | "notify"): Promise<void> {
+    if (!this.o.unattended || this.o.unattended.attended || this.ended) return;
+    this.o.log.append({ type: "person_arrived", sessionId: this.sessionId, outcome: "success", detail: { whenPresent } });
+    this.lastBannerKey = "";
+    this.banner();
+    if (whenPresent !== "ask") return;
+    const had = new Map<string, Capability[]>();
+    for (const pid of this.policy.participants()) {
+      const c = this.policy.consentOf(pid).filter((x) => x === "view" || x === "control");
+      if (c.length) had.set(pid, c);
+    }
+    if (had.size === 0) return;
+    await this.revokeLocal(["view", "control"], "person_signed_in");
+    for (const [pid, caps] of had) this.askParticipant(pid, caps, true);
+  }
+
+  private async onBannerLost(): Promise<void> {
+    if (this.ended || !this.o.unattended) return;
+    const p = await this.o.unattended.presence().catch(() => undefined);
+    if (p?.state === "nobody") return;
+    this.o.ui.notify({ kind: "warning", text: "The notice that tells you IT is connected could not be shown, so the session was ended." });
+    await this.end("policy", "banner_lost");
   }
 
   /** The employee types the code the technician reads out; a displayed code answered with "y" would be too easy to wave through. */
@@ -881,6 +1077,7 @@ export class AgentSession {
     this.ended = true;
     this.policy.signalingConnected = false;
     if (this.lossTimer) clearTimeout(this.lossTimer);
+    if (this.maxTimer) clearTimeout(this.maxTimer);
     this.reconnecting = false;
     for (const p of this.pendingOps.values()) {
       clearTimeout(p.timer);
@@ -892,9 +1089,9 @@ export class AgentSession {
     this.peers.clear();
     const link = this.link;
     this.link = undefined;
-    if (link) await link.close({ sendEnd: reason !== "server" });
+    if (link) await link.close({ sendEnd: reason !== "server", ...(reason === "person" ? { by: "person" as const } : {}) });
     this.o.log.append({ type: "session_ended", sessionId: this.sessionId || undefined, outcome: reason === "error" ? "failure" : "success", detail: { reason, ...(message ? { message } : {}) } });
-    this.o.ui.notify({ kind: "info", text: reason === "employee" ? "Session ended. Nobody has access to this computer now." : `Session ended (${message ?? reason}). Nobody has access to this computer now.` });
+    this.o.ui.notify({ kind: "info", text: reason === "employee" || reason === "person" ? "Session ended. Nobody has access to this computer now." : `Session ended (${message ?? reason}). Nobody has access to this computer now.` });
     this.resolveResult({ reason, message, sessionId: this.sessionId || undefined });
   }
 }

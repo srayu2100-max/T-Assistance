@@ -187,6 +187,7 @@ export type HelperMessage =
   | { t: "banner.closed" }
   | { t: "banner.button"; name: "stop" | "stop_control" | "end" | "chat" }
   | { t: "consent.result"; granted: string[] | null }
+  | { t: "file.result"; id: string; allowed: boolean }
   | { t: "sas.typed"; digits: string }
   | { t: "permission"; kind: "screen_recording" | "accessibility"; state: "granted" | "denied" | "asking" }
   | { t: "presence"; present: boolean; locked: boolean; idleS: number; user: string }
@@ -240,6 +241,9 @@ export function parseHelperMessage(v: unknown): HelperMessage {
     case "banner.button":
       if (v.name !== "stop" && v.name !== "stop_control" && v.name !== "end" && v.name !== "chat") return bad("bad banner button");
       return { t: "banner.button", name: v.name };
+    case "file.result":
+      if (typeof v.allowed !== "boolean" || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(v.id)) return bad("bad file result");
+      return { t: "file.result", id: v.id, allowed: v.allowed };
     case "consent.result":
       if (v.granted !== null && !isStrList(v.granted, 32, 32)) return bad("bad consent result");
       return { t: "consent.result", granted: v.granted as string[] | null };
@@ -288,6 +292,11 @@ export interface HelperClientOptions extends HelperHandlers {
   maxRestarts?: number;
   /** After stdin closes, how long to wait for the helper to exit before killing it. */
   stopGraceMs?: number;
+  /**
+   * Service mode: how to start `desk` inside the signed-in person's session (`ta-helper runas-user -- ta-helper desk`, or `launchctl asuser <uid> ta-helper desk`).
+   * Asked at every start; null = nobody to start it for. `file` must be absolute.
+   */
+  command?: () => { file: string; args: string[] } | null;
 }
 
 export type HelperState = "idle" | "starting" | "ready" | "failed" | "stopped";
@@ -416,7 +425,10 @@ export class HelperClient {
       let settled = false;
       let child: ChildProcess;
       try {
-        child = this.spawnFn(this.o.helperPath, ["desk"], {
+        const cmd = this.o.command ? this.o.command() : { file: this.o.helperPath, args: ["desk"] };
+        if (!cmd) throw new Error("nobody is signed in to start it for");
+        assertAbsoluteHelperPath(cmd.file);
+        child = this.spawnFn(cmd.file, cmd.args, {
           stdio: ["pipe", "pipe", "ignore"],
           env: childEnv(this.o.env ?? process.env),
           windowsHide: true,

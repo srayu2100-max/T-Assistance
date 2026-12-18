@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, chooseConfigFile, loadAgentConfig, resolveHelperPath } from "./config.js";
 import { LocalLog, defaultLogDir } from "./locallog.js";
-import { privilegeProblem } from "./privilege.js";
+import { privilegeProblem, serviceProblem } from "./privilege.js";
+import { runService } from "./service/main.js";
 import { AgentSession } from "./session.js";
 import { bundleResourcesDir, pendingNameFromEnv, TicketStore, userDataDir } from "./ticket.js";
 import { TerminalUi } from "./ui/terminal.js";
@@ -15,6 +16,22 @@ function fatal(msg: string): never {
 }
 
 async function main(): Promise<void> {
+  // Service mode (design D4): the installer's service host starts `agent service`; nothing else may.
+  const bundledConfig = join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json");
+  if (process.argv[2] === "service") {
+    const sp = serviceProblem();
+    if (sp) fatal(sp);
+    await runService(process.argv.slice(3), bundledConfig);
+    return;
+  }
+  // File I/O for a service-mode session: started by the service as the signed-in person; it refuses to run with elevated rights, so it can never read as SYSTEM or root.
+  if (process.argv[2] === "file-worker") {
+    const pp = privilegeProblem();
+    if (pp) fatal(pp);
+    const { runFileWorker } = await import("./service/fileworker.js");
+    await runFileWorker(process.stdin, process.stdout);
+    process.exit(0);
+  }
   // 1. Never run with elevated rights (design 6.4 item 21).
   const problem = privilegeProblem();
   if (problem) fatal(problem);
@@ -22,7 +39,6 @@ async function main(): Promise<void> {
   // 2. Configuration. Strict is the default: the file IT installed next to the agent is the only source.
   // Nothing the employee's environment says (NODE_ENV, TASSIST_SERVER_URL, a file path) changes that;
   // only an explicit development run (TASSIST_DEV=1, loopback server only) may use --config.
-  const bundledConfig = join(dirname(fileURLToPath(import.meta.url)), "..", "agent.config.json");
   let file: string;
   try {
     file = chooseConfigFile(process.argv, process.env, bundledConfig);
