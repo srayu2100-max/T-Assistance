@@ -14,6 +14,7 @@ import {
   TaJoinRequestSchema,
   bytesToBase64Url,
   deviceCommitMessage,
+  deviceEnrolMessage,
   deviceKeyThumbprint,
   deviceProofMessage,
   LIMITS,
@@ -39,7 +40,7 @@ const participant = {
 };
 
 describe("enrolment", () => {
-  const ok = { token, tenant, protocol: 3, deviceKey: key, facts };
+  const ok = { token, tenant, protocol: 3, deviceKey: key, proof: "P".repeat(86), facts };
   it("accepts a good request and returns pending", () => {
     expect(TaEnrolRequestSchema.safeParse(ok).success).toBe(true);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, facts: { ...facts, platform: "macos", serial: "C02X", domainJoined: null, mdmManaged: true } }).success).toBe(true);
@@ -54,6 +55,13 @@ describe("enrolment", () => {
     expect(TaEnrolRequestSchema.safeParse({ ...ok, facts: { ...facts, platform: "linux" } }).success).toBe(false);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
     expect(TaEnrolRequestSchema.safeParse({ ...ok, deviceKey: { ...key, crv: "P-384" } }).success).toBe(false);
+  });
+  it("the enrolment must carry a 64-byte proof of the key and the proof message is fixed", () => {
+    expect(TaEnrolRequestSchema.safeParse({ token, tenant, protocol: 3, deviceKey: key, facts }).success).toBe(false);
+    expect(TaEnrolRequestSchema.safeParse({ ...ok, proof: "P".repeat(85) }).success).toBe(false);
+    expect(deviceEnrolMessage(tenant, "a".repeat(64))).toBe(`tassist-device-enrol-v1\n${tenant}\n${"a".repeat(64)}`);
+    expect(() => deviceEnrolMessage(tenant, "A".repeat(64))).toThrow();
+    expect(() => deviceEnrolMessage("x\ny", "a".repeat(64))).toThrow();
   });
   it("a protocol 3 agent may join an attended session with protocol 3 (and 2 still works)", () => {
     const j = { code: "123456789", tenant, endpoint: { kind: "agent", platform: "windows" }, deviceKey: key };
@@ -183,5 +191,30 @@ describe("signed strings", () => {
     const expected = createHash("sha256").update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest("base64url");
     expect(await deviceKeyThumbprint({ kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y })).toBe(expected);
     await expect(deviceKeyThumbprint({ kty: "RSA" } as never)).rejects.toThrow();
+  });
+});
+
+describe("M4 additions: the accept answer, enrol.json and the person's End", () => {
+  it("session-accept answers with a one-time endpoint token", async () => {
+    const { TaDeviceSessionAcceptResponseSchema } = await import("../src/index.js");
+    const ok = { sessionId: "s1", protocol: 3, pollUrl: "https://x.supabase.co/functions/v1/talio-tassist", endpointToken: "A".repeat(43) };
+    expect(TaDeviceSessionAcceptResponseSchema.safeParse(ok).success).toBe(true);
+    expect(TaDeviceSessionAcceptResponseSchema.safeParse({ ...ok, endpointToken: undefined }).success).toBe(false);
+    expect(TaDeviceSessionAcceptResponseSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
+  });
+  it("enrol.json holds the token, tenant, url, expiry and the policy snapshot, and nothing else", async () => {
+    const { EnrolFileSchema } = await import("../src/index.js");
+    const ok = { format: "tassist-enrol-v1", token: "B".repeat(43), tenant: "ABCDEFGHIJKLMNOP", url: "https://x.supabase.co/functions/v1/talio-tassist", expiresAt: "2026-12-20T00:00:00.000Z",
+      policy: { whenPresent: "ask", whenNobody: "senior", caps: ["view", "chat"], hours: null, maxMinutes: 60, requireReason: false, connection: "always", removeOfflineDays: 90 } };
+    expect(EnrolFileSchema.safeParse(ok).success).toBe(true);
+    expect(EnrolFileSchema.safeParse({ ...ok, serviceKey: "x" }).success).toBe(false);
+    expect(EnrolFileSchema.safeParse({ ...ok, token: "short" }).success).toBe(false);
+    expect(EnrolFileSchema.safeParse({ ...ok, policy: { ...ok.policy, secret: 1 } }).success).toBe(false);
+  });
+  it("the endpoint's end message may say it was the person", async () => {
+    const { ClientToServerSchema } = await import("../src/index.js");
+    expect(ClientToServerSchema.safeParse({ type: "end" }).success).toBe(true);
+    expect(ClientToServerSchema.safeParse({ type: "end", by: "person" }).success).toBe(true);
+    expect(ClientToServerSchema.safeParse({ type: "end", by: "admin" }).success).toBe(false);
   });
 });

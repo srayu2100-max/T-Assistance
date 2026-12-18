@@ -430,7 +430,8 @@ export type ClientToServer =
   | OpAuthorize
   | OpResult
   /** endpoint: employee ended */
-  | { type: "end" }
+  /** `by: "person"`: the employee ended it from the banner (audited as ended_by_person). */
+  | { type: "end"; by?: "person" }
   | { type: "pong" };
 
 export type ServerToClient =
