@@ -84,9 +84,14 @@ jobs:
           CONF_VERSION=$(node -p "require('./apps/tech-desktop/tauri.conf.json').version")
           test "$VERSION" = "$CONF_VERSION" || { echo "tag $VERSION does not match tauri.conf.json $CONF_VERSION"; exit 1; }
           (cd dist-console && sha256sum * > SHA256SUMS.txt)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # The release was made by hand on GitHub (Releases, Draft a new release): attach the files to it.
+            gh release upload "$GITHUB_REF_NAME" dist-console/* --clobber
+          else
           gh release create "$GITHUB_REF_NAME" dist-console/* \
             --title "T-Assistance Console $VERSION (unsigned)" \
             --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
+          fi
           PAGE="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
           node -e 'process.stdout.write(JSON.stringify({version:process.argv[1],notes:"",page:process.argv[2]}))' "$VERSION" "$PAGE" > console-latest.json
           gh release view console-latest >/dev/null 2>&1 || gh release create console-latest --prerelease --title "Console update check" --notes "Read by the T-Assistance Console update check. Do not delete."
