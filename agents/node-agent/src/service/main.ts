@@ -45,8 +45,4 @@ export async function runService(argv: string[], bundledConfig: string): Promise
     });
   }
   await svc.start();
-  // Talio licence (owner, 23 Dec 2026): tell the Talio Licensing Portal this computer has T-Assistance, once a day (licence.ts).
-  const { startLicenceReport } = await import("../licence.js");
-  const { AGENT_VERSION } = await import("../session.js");
-  startLicenceReport({ version: AGENT_VERSION, dataDir, log: (e) => log.append(e) });
 }
