@@ -46,7 +46,7 @@ import type { PresenceReading } from "./service/unattended.js";
 import { RequestHandler } from "./requests.js";
 import type { BannerState, EmployeeUi, UserCommand } from "./ui/types.js";
 
-export const AGENT_VERSION = "0.1.0";
+export const AGENT_VERSION = "0.1.1";
 
 /** `person`: the person at the computer pressed End session on the banner (service mode). `policy`: the computer's own rules ended it (maxMinutes, banner lost). */
 export type SessionEndReason = "employee" | "server" | "signaling_lost" | "error" | "person" | "policy";
