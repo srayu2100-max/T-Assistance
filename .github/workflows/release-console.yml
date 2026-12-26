@@ -90,7 +90,7 @@ jobs:
           else
           gh release create "$GITHUB_REF_NAME" dist-console/* \
             --title "Nova Console $VERSION (unsigned)" \
-            --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
+            --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'. Had the old T-Assistance Console? Remove it first (Windows Setup .exe and Mac .dmg install beside it); on Windows leave 'Delete app data' unticked."
           fi
           PAGE="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
           node -e 'process.stdout.write(JSON.stringify({version:process.argv[1],notes:"",page:process.argv[2]}))' "$VERSION" "$PAGE" > console-latest.json
