@@ -1,10 +1,10 @@
 # Deploying the unattended agent with Group Policy (Windows)
 
-The unattended installer is a Windows Installer package, `T-Assistance-Agent-unattended.msi` (unsigned test build, see the pull request artifacts or a release). It installs the agent to `C:\Program Files\T-Assistance` and, when asked, the service **TAssistAgent** (LocalSystem, automatic start delayed, restarts after a failure). You can see and stop it in `services.msc`; there is no hidden mode.
+The unattended installer is a Windows Installer package, `Nova-Agent-unattended.msi` (unsigned test build, see the pull request artifacts or a release). It installs the agent to `C:\Program Files\T-Assistance` and, when asked, the service **TAssistAgent** (LocalSystem, automatic start delayed, restarts after a failure). You can see and stop it in `services.msc`; there is no hidden mode.
 
 ## 1. Prepare two files
 
-1. `enrol.json`: in the T-Assistance console (Computers, Installers) create an installer set. It gives you `enrol.json` (holds a one-time enrolment token, valid for a few days, and a policy snapshot) and the `agent.config.json` with your server address and company key. Treat `enrol.json` as a password until it has been used: put it on a share that only the computer accounts you deploy to (and administrators) can read.
+1. `enrol.json`: in the Nova console (Computers, Installers) create an installer set. It gives you `enrol.json` (holds a one-time enrolment token, valid for a few days, and a policy snapshot) and the `agent.config.json` with your server address and company key. Treat `enrol.json` as a password until it has been used: put it on a share that only the computer accounts you deploy to (and administrators) can read.
 2. `agent.config.json`: this is where the computer's own limit lives. The `unattended` block (`maxCaps`, `allowWhenNobody`) is read only here, and the file must also hold your company's 16 character `tenant` key (the service refuses to start without it); the server can narrow what is allowed but never widen it. If the block is missing, the first `enrol.json` supplies it, once.
 
 ## 2. Assign the MSI (computer configuration)
@@ -12,7 +12,7 @@ The unattended installer is a Windows Installer package, `T-Assistance-Agent-una
 Group Policy Management, new GPO linked to the computer OU: Computer Configuration, Policies, Software Settings, Software installation, New, Package. Pick the MSI by its UNC path, choose **Advanced**, then on the **Modifications** tab add a transform that sets the properties, or use a startup script instead (simpler):
 
 ```
-msiexec /i "\\fileserver\deploy\T-Assistance-Agent-unattended.msi" /qn MODE=unattended ENROLFILE="\\fileserver\deploy\enrol.json" CONFIGFILE="\\fileserver\deploy\agent.config.json"
+msiexec /i "\\fileserver\deploy\Nova-Agent-unattended.msi" /qn MODE=unattended ENROLFILE="\\fileserver\deploy\enrol.json" CONFIGFILE="\\fileserver\deploy\agent.config.json"
 ```
 
 Put that line in a computer **Startup** script (Computer Configuration, Policies, Windows Settings, Scripts, Startup). Startup scripts run as SYSTEM, so the computer account must have read access to the share. The MSI copies `enrol.json` to `C:\ProgramData\T-Assistance\enrol.json`, replaces `agent.config.json`, installs and starts the service. The service enrols, waits for an administrator to approve the computer in the console, and then listens.

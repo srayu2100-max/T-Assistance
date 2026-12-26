@@ -167,7 +167,7 @@ describe("TerminalUi", () => {
     const ui = new TerminalUi({ input, output, bannerIntervalMs: 40 });
     ui.showBanner({ connected: true, technicians: [{ participantId: "p", name: "Alice", effective: ["chat", "shell"], sasConfirmed: false }] });
     await new Promise((r) => setTimeout(r, 200));
-    const count = (text.match(/T-Assistance is active/g) ?? []).length;
+    const count = (text.match(/Nova is active/g) ?? []).length;
     expect(count).toBeGreaterThanOrEqual(3);
     expect(text).toContain("Alice: chat, shell (security code not confirmed)");
     expect(text).toContain("`end` to stop");

@@ -9,7 +9,7 @@ use ta_launch::*;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn fail(msg: &str) -> ExitCode {
-    eprintln!("T-Assistance: {msg}");
+    eprintln!("Nova: {msg}");
     eprintln!();
     eprintln!("Press Enter to close.");
     let mut s = String::new();
@@ -71,7 +71,7 @@ fn random_u64(attempt: u32) -> u64 {
 
 #[cfg(windows)]
 fn set_title() {
-    let w: Vec<u16> = "T-Assistance Agent\0".encode_utf16().collect();
+    let w: Vec<u16> = "Nova Agent\0".encode_utf16().collect();
     unsafe { windows_sys::Win32::System::Console::SetConsoleTitleW(w.as_ptr()) };
 }
 #[cfg(not(windows))]

@@ -49,7 +49,7 @@ export function App() {
     <div>
       {config?.mode === "dev" && <div className="banner dev" style={{ margin: 0, borderRadius: 0 }}>DEVELOPMENT MODE: sign-in is not real. Never use this in production.</div>}
       <header className="top">
-        <strong>T-Assistance</strong>
+        <strong>Nova</strong>
         <nav>
           {isTech && <button type="button" onClick={() => setView({ name: "sessions" })}>Sessions</button>}
           {isTech && <button type="button" onClick={() => setView({ name: "invitations" })}>Invitations</button>}

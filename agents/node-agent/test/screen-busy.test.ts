@@ -39,7 +39,7 @@ describe("a second technician asking for a screen that is being viewed", () => {
 });
 
 describe("a helper that refuses an unsupported operating system", () => {
-  const why = "the helper refused to start: os_unsupported: T-Assistance needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it.";
+  const why = "the helper refused to start: os_unsupported: Nova needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it.";
 
   it("keeps the reason for the technician", () => {
     expect(osRefusal(why)).toContain("macOS 13.3 or newer");

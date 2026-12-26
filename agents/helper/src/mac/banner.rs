@@ -117,7 +117,7 @@ fn build(mtm: MainThreadMarker, events: Sender<BannerEvent>) -> Live {
     let target = Target::new(mtm, events);
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::NonactivatingPanel;
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(mtm.alloc::<NSPanel>(), NSRect::new(NSPoint::new(40.0, 40.0), NSSize::new(WIDTH, 100.0)), style, NSBackingStoreType::Buffered, false);
-    panel.setTitle(&NSString::from_str("T-Assistance"));
+    panel.setTitle(&NSString::from_str("Nova"));
     // Above normal windows and the menu bar, on every Space, and never the key window.
     panel.setLevel(25);
     panel.setFloatingPanel(true);

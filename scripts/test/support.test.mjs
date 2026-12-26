@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildWinExe, dosStamp, launcherVersionProblem, loadDownload, macSupport, sha256Hex, supportConfig, winSupport, writeParts } from "../lib/support.mjs";
 
-const APP = "T-Assistance Agent";
+const APP = "Nova Agent";
 const dirs = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), "ta-sup-")); dirs.push(d); return d; };
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));

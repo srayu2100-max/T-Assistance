@@ -21,14 +21,14 @@ import { buildWinExe, launcherVersionProblem, macSupport, supportConfig, winSupp
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_MAJOR = "22"; // the newest v22.x is resolved at build time and checked against nodejs.org's SHASUMS256.txt
-const TOP = "T-Assistance-Agent";
+const TOP = "Nova-Agent";
 
 const PLATFORMS = {
   "win-x64": { nodeFile: (v) => `node-v${v}-win-x64.zip`, native: "win32-x64-msvc", launcher: "start-agent.bat", exe: "node.exe" },
-  "mac-arm64": { nodeFile: (v) => `node-v${v}-darwin-arm64.tar.gz`, native: "darwin-arm64", launcher: "T-Assistance Agent.command", exe: "node" },
-  "mac-x64": { nodeFile: (v) => `node-v${v}-darwin-x64.tar.gz`, native: "darwin-x64", launcher: "T-Assistance Agent.command", exe: "node" },
+  "mac-arm64": { nodeFile: (v) => `node-v${v}-darwin-arm64.tar.gz`, native: "darwin-arm64", launcher: "Nova Agent.command", exe: "node" },
+  "mac-x64": { nodeFile: (v) => `node-v${v}-darwin-x64.tar.gz`, native: "darwin-x64", launcher: "Nova Agent.command", exe: "node" },
   // Not a download of its own: assembled from the two mac-* entries above (see below).
-  "mac-universal": { universal: ["mac-arm64", "mac-x64"], launcher: "T-Assistance Agent.command" },
+  "mac-universal": { universal: ["mac-arm64", "mac-x64"], launcher: "Nova Agent.command" },
   "linux-x64": { nodeFile: (v) => `node-v${v}-linux-x64.tar.xz`, native: "linux-x64-gnu", launcher: "start-agent.sh", exe: "node" },
 };
 
@@ -95,7 +95,7 @@ const nodeVersion = [...sums.keys()].map((f) => /^node-v(\d+\.\d+\.\d+)-/.exec(f
 if (!nodeVersion) throw new Error("could not determine the Node version");
 
 const launchers = {
-  "win-x64": `@echo off\r\ncd /d "%~dp0"\r\ntitle T-Assistance Agent\r\n".\\node\\node.exe" ".\\app\\main.mjs" %*\r\necho.\r\npause\r\n`,
+  "win-x64": `@echo off\r\ncd /d "%~dp0"\r\ntitle Nova Agent\r\n".\\node\\node.exe" ".\\app\\main.mjs" %*\r\necho.\r\npause\r\n`,
   unix: `#!/bin/sh\ncd "$(dirname "$0")" || exit 1\n./node/node ./app/main.mjs "$@"\nstatus=$?\necho\nprintf 'Press Enter to close. '\nread _\nexit $status\n`,
 };
 const configTemplate = support ? JSON.parse(supportConfig(serverUrl)) : {
@@ -104,7 +104,7 @@ const configTemplate = support ? JSON.parse(supportConfig(serverUrl)) : {
   tenant: "REPLACE_WITH_YOUR_16_CHARACTER_TENANT_KEY",
   requireSas: true,
 };
-const readme = (name, p) => `T-Assistance Agent ${version} (${name})
+const readme = (name, p) => `Nova Agent ${version} (${name})
 Node ${nodeVersion}, node-datachannel ${ndcVersion}. This package is NOT code-signed.
 
 1. SET UP (once, or IT does it for you)
@@ -137,11 +137,11 @@ ${
    click "Open Anyway". If it still refuses, in Terminal run:
      xattr -dr com.apple.quarantine "<path of the unzipped folder>"`
     : p.startsWith("mac")
-      ? `   Unzip, then double-click "T-Assistance Agent.command". Terminal opens and shows the agent.
+      ? `   Unzip, then double-click "Nova Agent.command". Terminal opens and shows the agent.
    Run it as your normal user, never with sudo.
 
    macOS Gatekeeper: the first time macOS says it cannot verify the developer. Open
-   System Settings -> Privacy & Security, scroll to the message about "T-Assistance Agent.command"
+   System Settings -> Privacy & Security, scroll to the message about "Nova Agent.command"
    and click "Open Anyway", then confirm. If it still refuses, in Terminal run:
      xattr -dr com.apple.quarantine "<path of the unzipped folder>"
    The bundled node program may be blocked the same way; use "Open Anyway" for "node" too.`
@@ -300,7 +300,7 @@ for (const name of wanted) {
     continue;
   }
 
-  const zipName = `T-Assistance-Agent-${version}-${name}.zip`;
+  const zipName = `Nova-Agent-${version}-${name}.zip`;
   const zipPath = join(outDir, zipName);
   rmSync(zipPath, { force: true });
   zipUp(zipPath, stage, [TOP]);

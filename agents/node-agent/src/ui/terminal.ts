@@ -145,7 +145,7 @@ export class TerminalUi implements EmployeeUi {
 
   showStart(): void {
     this.write("");
-    this.write("T-Assistance agent");
+    this.write("Nova agent");
     this.write("Only continue if you contacted IT or expected this call. IT will never ask you to install other remote tools.");
     this.write("Nothing happens on this computer until you approve it here. Type `end` at any time to stop.");
   }
@@ -227,7 +227,7 @@ export class TerminalUi implements EmployeeUi {
 
   private printBanner(b: BannerState): void {
     this.write("------------------------------------------------------------");
-    this.write(b.connected ? "T-Assistance is active." : "T-Assistance: connection to the support server lost; waiting.");
+    this.write(b.connected ? "Nova is active." : "Nova: connection to the support server lost; waiting.");
     if (b.technicians.length === 0) this.write("  No technician has access right now.");
     for (const t of b.technicians) {
       this.write(`  ${this.s(t.name)}: ${t.effective.length > 0 ? t.effective.join(", ") : "nothing yet"}${t.sasConfirmed ? "" : " (security code not confirmed)"}`);

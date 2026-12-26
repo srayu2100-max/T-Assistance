@@ -125,7 +125,7 @@ if (process.argv[2] === "devkey") {
     if (msg.t === "hello") {
       hellos++;
       if (mode === "nomac") {
-        out(json({ t: "error", code: "os_unsupported", message: "T-Assistance needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it." }));
+        out(json({ t: "error", code: "os_unsupported", message: "Nova needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it." }));
         setTimeout(() => process.exit(0), 20);
         return;
       }

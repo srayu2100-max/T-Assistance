@@ -21,7 +21,7 @@ pub fn cap_words(cap: &str) -> &'static str {
 }
 
 pub fn consent_title() -> &'static str {
-    "T-Assistance: IT support asks to connect"
+    "Nova: IT support asks to connect"
 }
 
 /// The lines of the consent dialog. The last line says what happens when nobody answers.
@@ -39,7 +39,7 @@ pub fn consent_lines(r: &ConsentRequest) -> Vec<String> {
 }
 
 pub fn file_title() -> &'static str {
-    "T-Assistance: IT support asks for a file"
+    "Nova: IT support asks for a file"
 }
 
 /// The lines of the file dialog: who, which file (the real path and the size), and what silence means.
@@ -53,7 +53,7 @@ pub fn file_lines(r: &FileRequest) -> Vec<String> {
 }
 
 pub fn sas_title() -> &'static str {
-    "T-Assistance: security code"
+    "Nova: security code"
 }
 
 pub fn sas_lines(r: &SasRequest) -> Vec<String> {
@@ -64,7 +64,7 @@ pub fn sas_lines(r: &SasRequest) -> Vec<String> {
 }
 
 pub fn help_title() -> &'static str {
-    "T-Assistance: Get help"
+    "Nova: Get help"
 }
 
 pub fn help_lines() -> Vec<String> {

@@ -1,5 +1,5 @@
 // Contents of the macOS .app bundle for the universal agent package.
-export const APP_NAME = "T-Assistance Agent";
+export const APP_NAME = "Nova Agent";
 export const BUNDLE_ID = "cloud.talioenterprisesuite.tassist.agent";
 export const MIN_MACOS = "13.3";
 
@@ -17,7 +17,7 @@ export function infoPlist(version) {
     ["CFBundleVersion", version],
     ["LSMinimumSystemVersion", MIN_MACOS],
     ["LSApplicationCategoryType", "public.app-category.utilities"],
-    ["NSHumanReadableCopyright", "T-Assistance, unsigned build"],
+    ["NSHumanReadableCopyright", "Nova, unsigned build"],
   ];
   const body = entries.map(([k, v]) => `  <key>${k}</key>\n  <string>${esc(v)}</string>`).join("\n");
   // LSUIElement: no Dock icon or menu bar; the app only hands over to Terminal, where the agent's console UI lives.

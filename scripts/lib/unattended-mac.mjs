@@ -93,7 +93,7 @@ exit 0
 export function distributionXml(version) {
   return `<?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-  <title>T-Assistance Agent</title>
+  <title>Nova Agent</title>
   <options customize="never" require-scripts="true" hostArchitectures="arm64,x86_64" />
   <allowed-os-versions><os-version min="${MIN_MACOS}" /></allowed-os-versions>
   <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true" />

@@ -53,14 +53,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p ../../dist-console
-          cp ${{ matrix.out }}/nsis/*.exe "../../dist-console/T-Assistance-Console-Setup-windows-x64.exe"
-          cp ${{ matrix.out }}/msi/*.msi "../../dist-console/T-Assistance-Console-windows-x64.msi"
+          cp ${{ matrix.out }}/nsis/*.exe "../../dist-console/Nova-Console-Setup-windows-x64.exe"
+          cp ${{ matrix.out }}/msi/*.msi "../../dist-console/Nova-Console-windows-x64.msi"
       - name: Collect (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p ../../dist-console
-          cp ${{ matrix.out }}/dmg/*.dmg "../../dist-console/T-Assistance-Console-mac-universal.dmg"
-          lipo -archs "${{ matrix.out }}/macos/T-Assistance Console.app/Contents/MacOS/t-assistance-console" | grep -q "x86_64 arm64"
+          cp ${{ matrix.out }}/dmg/*.dmg "../../dist-console/Nova-Console-mac-universal.dmg"
+          lipo -archs "${{ matrix.out }}/macos/Nova Console.app/Contents/MacOS/t-assistance-console" | grep -q "x86_64 arm64"
       - uses: actions/upload-artifact@v4
         with:
           name: console-${{ runner.os }}
@@ -89,10 +89,10 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist-console/* --clobber
           else
           gh release create "$GITHUB_REF_NAME" dist-console/* \
-            --title "T-Assistance Console $VERSION (unsigned)" \
-            --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
+            --title "Nova Console $VERSION (unsigned)" \
+            --notes "The technician app for Windows and Mac. Sign in with your Talio account and two-step. Windows: run the Setup .exe (or push the .msi). Mac: open the .dmg and drag the app to Applications (macOS 13.3 or newer, Apple chip or Intel). First start: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'. Had the old T-Assistance Console? Remove it first (Windows Setup .exe and Mac .dmg install beside it); on Windows leave 'Delete app data' unticked."
           fi
           PAGE="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
           node -e 'process.stdout.write(JSON.stringify({version:process.argv[1],notes:"",page:process.argv[2]}))' "$VERSION" "$PAGE" > console-latest.json
-          gh release view console-latest >/dev/null 2>&1 || gh release create console-latest --prerelease --title "Console update check" --notes "Read by the T-Assistance Console update check. Do not delete."
+          gh release view console-latest >/dev/null 2>&1 || gh release create console-latest --prerelease --title "Console update check" --notes "Read by the Nova Console update check. Do not delete."
           gh release upload console-latest console-latest.json --clobber
