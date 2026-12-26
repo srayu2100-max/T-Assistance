@@ -124,6 +124,10 @@ export const AUDIT_EVENT_TYPES = [
   "link_revoked",
   "session_started",
   "endpoint_rejected",
+  // ---- help redesign M2 (design help-redesign.md section 7) ----
+  "code_copied",
+  "code_link_copied",
+  "code_expiry_changed",
 ] as const;
 
 /** The single source for which capability an operation needs (used by the agent and both servers). */
