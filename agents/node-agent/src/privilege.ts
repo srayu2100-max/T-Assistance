@@ -54,8 +54,8 @@ export function serviceProblem(deps: PrivilegeDeps = {}): string | undefined {
     } catch {
       return "Could not check which account the service runs as, so it will not start.";
     }
-    return out.includes("S-1-16-16384") ? undefined : "The T-Assistance service only runs as the system service the installer registered.";
+    return out.includes("S-1-16-16384") ? undefined : "The Nova service only runs as the system service the installer registered.";
   }
   const uid = deps.getuid ? deps.getuid() : process.getuid?.();
-  return uid === 0 ? undefined : "The T-Assistance service only runs as the system service the installer registered.";
+  return uid === 0 ? undefined : "The Nova service only runs as the system service the installer registered.";
 }

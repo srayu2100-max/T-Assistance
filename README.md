@@ -1,4 +1,4 @@
-# T-Assistance
+# Nova
 
 Internal remote support app. An IT technician signs in with the company identity provider, gives an
 employee a one-time code, and, only after the employee approves each capability on their own
@@ -175,13 +175,13 @@ the same shared secret in `TURN_SHARED_SECRET`. See `infra/coturn/turnserver.con
 
 ## Downloadable agent packages (unsigned)
 
-`npm run package:agent` builds `dist-packages/T-Assistance-Agent-<version>-<platform>.zip` for `win-x64`, `mac-universal`,
+`npm run package:agent` builds `dist-packages/Nova-Agent-<version>-<platform>.zip` for `win-x64`, `mac-universal`,
 `linux-x64` (default set; `mac` is an alias of `mac-universal`; `mac-arm64` and `mac-x64` single-CPU zips remain available via `--platform`), plus `dist-packages/manifest.json` (version, platform, file, size, sha256). Each zip holds the
 agent bundled to plain JS with esbuild (no tsx), the official Node 22 runtime (downloaded from nodejs.org and checked against
 its SHASUMS256.txt), the node-datachannel prebuilt binary (the `@node-datachannel/<platform>` npm package), a Talio
 `agent.config.json` template, a launcher and a README.txt (SmartScreen / Gatekeeper steps, serverUrl and tenant). Needs
 network access, `zip` and `tar`. Use `--platform win-x64,linux-x64` to build a subset. The packages are not code-signed.
-`mac-universal` is one `T-Assistance Agent.app` for Apple Silicon and Intel (macOS 13.3+): the Node binary and the
+`mac-universal` is one `Nova Agent.app` for Apple Silicon and Intel (macOS 13.3+): the Node binary and the
 node-datachannel prebuild are merged into fat Mach-O files by `scripts/lib/macho.mjs` (no `lipo` needed); first launch is
 right-click, Open (Gatekeeper). `--server-url` prefills `serverUrl`. `--mac-helper <universal ta-helper>` adds the helper to
 `Contents/MacOS/`; it must be built on a Mac/CI for both Apple targets with `MACOSX_DEPLOYMENT_TARGET=13.3` and joined with

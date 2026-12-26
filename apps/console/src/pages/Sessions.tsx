@@ -75,7 +75,7 @@ export function Sessions({ me, onOpen }: { me: AuthMe; onOpen(sessionId: string,
           <h2>Give this code to the employee</h2>
           <div className="code" aria-label="Join code">{formatCode(created.code)}</div>
           <p className="muted">
-            It works once and expires in {Math.floor(secondsLeft(created.session.expiresAt, now) / 60)} min {secondsLeft(created.session.expiresAt, now) % 60} s. Ask the employee to start the T-Assistance agent and type it in.
+            It works once and expires in {Math.floor(secondsLeft(created.session.expiresAt, now) / 60)} min {secondsLeft(created.session.expiresAt, now) % 60} s. Ask the employee to start the Nova agent and type it in.
           </p>
           <button type="button" className="primary" onClick={() => onOpen(created.session.id, created.code)}>
             Open session

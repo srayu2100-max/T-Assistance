@@ -219,7 +219,7 @@ fn window_thread(cmds: Receiver<Cmd>, events: Sender<BannerEvent>) {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            wide("T-Assistance").as_ptr(),
+            wide("Nova").as_ptr(),
             WS_POPUP | WS_BORDER,
             0,
             0,

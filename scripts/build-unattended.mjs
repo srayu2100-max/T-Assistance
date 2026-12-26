@@ -43,9 +43,9 @@ mkdirSync(out, { recursive: true });
 if (platform === "win") {
   for (const f of ["ta-helper.exe", "node/node.exe", "app/main.mjs", "agent.config.json"]) if (!existsSync(join(stage, f))) throw new Error(`missing in the stage folder: ${f}`);
   const msiVersion = version.replace(/[^\d.].*$/, "");
-  const wxs = join(out, "T-Assistance-Agent.wxs");
+  const wxs = join(out, "Nova-Agent.wxs");
   writeFileSync(wxs, unattendedWxs({ version: msiVersion, files: listFiles(stage) }));
-  execFileSync("wix", ["build", wxs, "-ext", "WixToolset.Util.wixext", "-d", `StageDir=${stage}`, "-arch", "x64", "-o", join(out, "T-Assistance-Agent-unattended.msi")], { stdio: "inherit" });
+  execFileSync("wix", ["build", wxs, "-ext", "WixToolset.Util.wixext", "-d", `StageDir=${stage}`, "-arch", "x64", "-o", join(out, "Nova-Agent-unattended.msi")], { stdio: "inherit" });
 } else if (platform === "mac") {
   for (const f of ["ta-helper", "node/node", "app/main.mjs", "agent.config.json"]) if (!existsSync(join(stage, f))) throw new Error(`missing in the stage folder: ${f}`);
   for (const f of ["ta-helper", "node/node"]) {
@@ -70,5 +70,5 @@ if (platform === "win") {
   const component = join(work, "component.pkg");
   execFileSync("pkgbuild", ["--root", payload, "--identifier", PKG_ID, "--version", version, "--ownership", "recommended", "--scripts", scripts, "--install-location", "/", component], { stdio: "inherit" });
   writeFileSync(join(work, "distribution.xml"), distributionXml(version));
-  execFileSync("productbuild", ["--distribution", join(work, "distribution.xml"), "--package-path", work, join(out, "T-Assistance-Agent-unattended-mac-universal.pkg")], { stdio: "inherit" });
+  execFileSync("productbuild", ["--distribution", join(work, "distribution.xml"), "--package-path", work, join(out, "Nova-Agent-unattended-mac-universal.pkg")], { stdio: "inherit" });
 } else throw new Error(`unknown platform ${platform}`);

@@ -218,7 +218,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist-packages/*.zip dist-packages/manifest.json \
             dist-support/support-*.part* dist-support/support-*.cd dist-support/support-*.end dist-support/mac.meta.json dist-support/win.meta.json \
             --prerelease \
-            --title "T-Assistance Agent ${GITHUB_REF_NAME#v} (unsigned test build)" \
+            --title "Nova Agent ${GITHUB_REF_NAME#v} (unsigned test build)" \
             --notes "Unsigned agent for staff computers. Windows: win-x64 zip. Mac: one universal zip. Unzip, set your company key in agent.config.json, then run the launcher. First run: Windows 'More info, Run anyway'; macOS 'System Settings, Privacy & Security, Open Anyway'."
       - uses: actions/upload-artifact@v4
         with:

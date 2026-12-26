@@ -24,7 +24,7 @@ export interface AuthRouteDeps {
 }
 
 const NO_ROLE_PAGE =
-  "<!doctype html><title>Access denied</title><h1>Access denied</h1><p>Your account has no T-Assistance role. Ask IT to add you to a mapped group.</p>";
+  "<!doctype html><title>Access denied</title><h1>Access denied</h1><p>Your account has no Nova role. Ask IT to add you to a mapped group.</p>";
 
 export function authRoutes(deps: AuthRouteDeps): Router {
   const { ctx, oidc } = deps;

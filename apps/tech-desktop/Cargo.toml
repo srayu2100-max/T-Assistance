@@ -1,7 +1,7 @@
 [package]
 name = "tech-desktop"
 version = "1.0.0"
-description = "T-Assistance Console: the technician app for Windows and macOS (design v2-complete.md D14, M10)"
+description = "Nova Console: the technician app for Windows and macOS (design v2-complete.md D14, M10)"
 edition = "2021"
 publish = false
 

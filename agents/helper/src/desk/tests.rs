@@ -848,7 +848,7 @@ fn a_skipped_first_frame_does_not_start_the_stream_with_a_delta() {
 
 #[test]
 fn an_os_below_the_minimum_is_refused_at_hello() {
-    let r = Rig::start(Opts { unsupported: Some("T-Assistance needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it.".into()), ..Opts::default() });
+    let r = Rig::start(Opts { unsupported: Some("Nova needs macOS 13.3 or newer for screen sharing; this Mac has macOS 12.7.6. Update macOS to use it.".into()), ..Opts::default() });
     r.send(json!({"t":"hello","version":1}));
     r.send(json!({"t":"displays"}));
     let (out, _) = r.finish();

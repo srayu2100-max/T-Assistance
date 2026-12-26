@@ -11,7 +11,7 @@ import { bundleResourcesDir, pendingNameFromEnv, TicketStore, userDataDir } from
 import { TerminalUi } from "./ui/terminal.js";
 
 function fatal(msg: string): never {
-  process.stderr.write(`T-Assistance: ${msg}\n`);
+  process.stderr.write(`Nova: ${msg}\n`);
   process.exit(1);
 }
 

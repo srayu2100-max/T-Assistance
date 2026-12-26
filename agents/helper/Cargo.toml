@@ -2,7 +2,7 @@
 name = "ta-helper"
 version = "0.1.0"
 edition = "2021"
-description = "T-Assistance native helper: Job Object launcher and the desk protocol host (design D1, D3, 3.6)"
+description = "Nova native helper: Job Object launcher and the desk protocol host (design D1, D3, 3.6)"
 publish = false
 
 [[bin]]

@@ -247,7 +247,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = unsafe { LoadIconW(null_mut(), IDI_INFORMATION) };
-    for (i, c) in "T-Assistance: Get help".encode_utf16().enumerate().take(127) {
+    for (i, c) in "Nova: Get help".encode_utf16().enumerate().take(127) {
         nid.szTip[i] = c;
     }
     nid

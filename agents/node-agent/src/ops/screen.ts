@@ -390,7 +390,7 @@ export class ScreenService {
     this.toHelper({ t: "permission.request", kind });
     this.h.sendCtl(pid, { t: "permission", kind, state: "asking" });
     const what = kind === "screen_recording" ? "Screen Recording" : "Accessibility";
-    this.h.ui.notify({ kind: "warning", text: `Open System Settings > Privacy & Security > ${what}, turn on T-Assistance Agent, then reopen it.` });
+    this.h.ui.notify({ kind: "warning", text: `Open System Settings > Privacy & Security > ${what}, turn on Nova Agent, then reopen it.` });
     this.h.log.append({ type: "permission_requested", participantId: pid, detail: { kind } });
   }
 

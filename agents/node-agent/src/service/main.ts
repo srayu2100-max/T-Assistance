@@ -9,7 +9,7 @@ import { serviceDataDir, serviceLogDir } from "./state.js";
 
 export async function runService(argv: string[], bundledConfig: string): Promise<void> {
   const fail = (m: string): never => {
-    process.stderr.write(`T-Assistance service: ${m}\n`);
+    process.stderr.write(`Nova service: ${m}\n`);
     process.exit(1);
   };
   const dataDir = serviceDataDir();

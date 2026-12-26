@@ -2,7 +2,7 @@
 name = "ta-launch"
 version = "0.1.0"
 edition = "2021"
-description = "T-Assistance support launcher: one .exe holding the agent zip; unpacks it to the user's own folder and runs the agent (design v2-ways-to-help D-W4)"
+description = "Nova support launcher: one .exe holding the agent zip; unpacks it to the user's own folder and runs the agent (design v2-ways-to-help D-W4)"
 publish = false
 
 [[bin]]

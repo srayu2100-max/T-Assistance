@@ -345,7 +345,7 @@ export class ShellRunner {
       emitText("stdout", decoders.stdout.end());
       emitText("stderr", decoders.stderr.end());
       const helperFailed = !posix && exitInfo?.code === HELPER_FAILURE_EXIT;
-      if (helperFailed) emitText("stderr", "The T-Assistance helper could not run this command.\n");
+      if (helperFailed) emitText("stderr", "The Nova helper could not run this command.\n");
       this.running.delete(entry);
       h.onExit({
         exitCode: exitInfo?.code ?? null,

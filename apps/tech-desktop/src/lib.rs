@@ -33,7 +33,7 @@ fn console_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow<Wry>> {
     let nav_app = app.clone();
     let new_app = app.clone();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("T-Assistance Console")
+        .title("Nova Console")
         .inner_size(1440.0, 900.0)
         .min_inner_size(960.0, 600.0)
         .initialization_script(marker_script(VERSION, os_name()))
@@ -54,9 +54,9 @@ fn check_for_update(app: AppHandle) {
     let Some(json) = update::fetch(update::MANIFEST_URL) else { return };
     let Some(o) = update::offer(&json, VERSION, TALIO_ORIGIN) else { return };
     let msg = if o.notes.is_empty() {
-        format!("T-Assistance Console {} is available. You have {}.\n\nOpen the download page?", o.version, VERSION)
+        format!("Nova Console {} is available. You have {}.\n\nOpen the download page?", o.version, VERSION)
     } else {
-        format!("T-Assistance Console {} is available. You have {}.\n\n{}\n\nOpen the download page?", o.version, VERSION, o.notes)
+        format!("Nova Console {} is available. You have {}.\n\n{}\n\nOpen the download page?", o.version, VERSION, o.notes)
     };
     let page = o.page.clone();
     let app2 = app.clone();
@@ -83,7 +83,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("T-Assistance Console could not start");
+        .expect("Nova Console could not start");
 }
 
 #[cfg(test)]

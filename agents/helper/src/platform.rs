@@ -253,7 +253,7 @@ pub fn macos_refusal(version: (u64, u64, u64)) -> Option<String> {
         return None;
     }
     Some(format!(
-        "T-Assistance needs macOS {}.{} or newer for screen sharing; this Mac has macOS {}.{}.{}. Update macOS to use it.",
+        "Nova needs macOS {}.{} or newer for screen sharing; this Mac has macOS {}.{}.{}. Update macOS to use it.",
         MIN_MACOS.0, MIN_MACOS.1, version.0, version.1, version.2
     ))
 }

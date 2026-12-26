@@ -1,6 +1,6 @@
 # Deploying the unattended agent with MDM (macOS)
 
-The installer is one universal package, `T-Assistance-Agent-unattended-mac-universal.pkg`, for Apple Silicon and Intel Macs on macOS 13.3 or newer (unsigned test build). It installs to `/Library/Application Support/T-Assistance/agent`, a root LaunchDaemon (`cloud.talioenterprisesuite.tassist.agent.service`, runs at load, kept alive) and a per-user LaunchAgent (`...agent.tray`, graphical sessions only) that shows the menu bar "Get help" item. Both plists are `root:wheel 0644`.
+The installer is one universal package, `Nova-Agent-unattended-mac-universal.pkg`, for Apple Silicon and Intel Macs on macOS 13.3 or newer (unsigned test build). It installs to `/Library/Application Support/T-Assistance/agent`, a root LaunchDaemon (`cloud.talioenterprisesuite.tassist.agent.service`, runs at load, kept alive) and a per-user LaunchAgent (`...agent.tray`, graphical sessions only) that shows the menu bar "Get help" item. Both plists are `root:wheel 0644`.
 
 ## 1. Files
 
@@ -29,7 +29,7 @@ Remote control needs **Accessibility**; screen viewing needs **Screen Recording*
   <key>PayloadIdentifier</key><string>cloud.talioenterprisesuite.tassist.agent.pppc</string>
   <key>PayloadUUID</key><string>0F5C3B7A-2D14-4E8B-9A57-3C1D6E2B8F10</string>
   <key>PayloadVersion</key><integer>1</integer>
-  <key>PayloadDisplayName</key><string>T-Assistance: Accessibility</string>
+  <key>PayloadDisplayName</key><string>Nova: Accessibility</string>
   <key>Services</key><dict>
     <key>Accessibility</key><array><dict>
       <key>Identifier</key><string>/Library/Application Support/T-Assistance/agent/ta-helper</string>

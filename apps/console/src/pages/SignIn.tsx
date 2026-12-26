@@ -16,7 +16,7 @@ export function SignIn({ config, onSignedIn }: { config: AuthConfig | null; onSi
         </div>
       )}
       <main style={{ maxWidth: 480 }}>
-        <h1>T-Assistance technician console</h1>
+        <h1>Nova technician console</h1>
         {failed && <div className="banner err">Sign-in failed. Try again or contact IT.</div>}
         {error && <div className="banner err">{error}</div>}
         <div className="card">

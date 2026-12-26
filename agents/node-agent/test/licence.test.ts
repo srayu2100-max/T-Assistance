@@ -14,7 +14,7 @@ const file = (o: Record<string, unknown>) => { const payload = Buffer.from(JSON.
 
 describe("Talio licence report", () => {
   afterEach(() => { delete process.env.TALIO_LICENCE_TEST_DIR; });
-  it("reads a T-Assistance licence and refuses the rest", async () => {
+  it("reads a Nova licence and refuses the rest", async () => {
     expect((await readLicence(file({}), [jwk])).state).toBe("licensed");
     expect((await readLicence(file({ product: "tplay" }), [jwk])).state).toBe("other_app");
     expect((await readLicence(file({ expires: "2020-01-01" }), [jwk])).state).toBe("ended");

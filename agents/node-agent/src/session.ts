@@ -343,7 +343,7 @@ export class AgentSession {
     }
     this.policy.setUnavailable(["shell"]);
     this.o.log.append({ type: "helper_selfcheck_failed", outcome: "failure", detail: { reason: r.reason } });
-    this.o.ui.notify({ kind: "warning", text: "Running commands is switched off on this computer because the T-Assistance helper did not start. Tell IT." });
+    this.o.ui.notify({ kind: "warning", text: "Running commands is switched off on this computer because the Nova helper did not start. Tell IT." });
   }
 
   /**

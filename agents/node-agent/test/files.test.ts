@@ -52,7 +52,7 @@ describe("prepareDestination", () => {
       rmSync(elsewhere, { recursive: true, force: true });
     }
   });
-  it.skipIf(process.platform === "win32")("refuses a symlinked T-Assistance folder", async () => {
+  it.skipIf(process.platform === "win32")("refuses a symlinked Nova folder", async () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "ta-else-"));
     try {
       mkdirSync(join(home, "Downloads"));
