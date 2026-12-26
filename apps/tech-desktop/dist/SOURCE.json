@@ -1,9 +1,9 @@
 {
   "from": "srayu2100-max/Talio-Enterprise-Suite",
-  "commit": "37674fa2ed2eee9ecd7163999351c60d907f5e0e",
-  "branch": "claude/tassist-console-app",
+  "commit": "856750d9e9e6fa989006da0d35d052e365aac1df",
+  "branch": "claude/nova-rename",
   "file": "bundle.html",
-  "sha256": "0b1eb13bfbed78a63809d7244cf6ebd8c2ad783c92b7f35ffca2a50ec4a70eb6",
-  "bytes": 11756617,
-  "copiedAt": "2026-12-13T07:55:28.560Z"
+  "sha256": "6c67e66980b8ef7f9582dcdb1c9a1ff65b5be4c03f3e73e6e31294b15c3fd1c6",
+  "bytes": 11992639,
+  "copiedAt": "2026-12-26T03:35:30.610Z"
 }
